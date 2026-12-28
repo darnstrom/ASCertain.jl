@@ -11,7 +11,7 @@ function certify(prob::CertProblem,P_theta,AS::Vector{Int64},opts::CertSettings;
     # Pack initial region in the form A'θ ≤ b
     A = [Matrix{Float64}(I,nth,nth) Matrix{Float64}(-I,nth,nth) P_theta.A];
     b = [P_theta.ub;-P_theta.lb;P_theta.b];
-    R0 = Region(AS,A,b,prob;opts.sing_tol);
+    R0 = initial_region(AS,A,b,prob,opts);
     opts.use_region_box && (R0.box = [Float64.(P_theta.lb) Float64.(P_theta.ub)])
     if(opts.compute_flops)
         R0.kappa[:flops]= [0,0,0,0];
@@ -167,7 +167,7 @@ function projection_box!(reg::Region,ws::CertWorkspace)
 end
 
 # Number of candidates i with a nonempty bound test for {θ : μᵢ(θ) < -eps} (as in prune_candidates and box_infeasible)
-function count_box_undecided(μ::Matrix{Float64},ws::CertWorkspace,eps::Float64,eps_gap::Float64)
+function count_box_undecided(μ::Matrix{Float64},ws::CertWorkspace,eps,eps_gap::Float64)
     tol = unsafe_load(ws.daqp_primal_tol)
     nth = size(ws.Ath,1)
     a = zeros(nth)
@@ -176,7 +176,7 @@ function count_box_undecided(μ::Matrix{Float64},ws::CertWorkspace,eps::Float64,
         na = norm(view(μ,1:nth,i))
         na < 1e-14 && continue
         a .= view(μ,1:nth,i) ./ na
-        box_infeasible(ws,a,(-μ[end,i]-eps)/na-eps_gap,tol) || (n += 1)
+        box_infeasible(ws,a,(-μ[end,i]-tol_at(eps,i))/na-eps_gap,tol) || (n += 1)
     end
     return n
 end
@@ -214,11 +214,15 @@ function tighten_box!(lb,ub,A,b,c)
     end
 end
 
+# Tolerance for candidate i (eps is either the same for all candidates or a vector)
+tol_at(eps::Real,i) = eps
+tol_at(eps::AbstractVector,i) = eps[i]
+
 ## Prune candidates
 # Determine candidates in M that yields a nonempty region
 # when intersected with the reg.A th<= reg.b.
 # The index of such feasible rows are retained in the vector cands
-function prune_candidates(M::Matrix{Float64},ws::CertWorkspace,eps::Float64,eps_gap::Float64,cands::Vector{Int64},pos_cands::Vector{Int64};use_witnesses=false)
+function prune_candidates(M::Matrix{Float64},ws::CertWorkspace,eps,eps_gap::Float64,cands::Vector{Int64},pos_cands::Vector{Int64};use_witnesses=false)
     tol = unsafe_load(ws.daqp_primal_tol)
     nth = size(M,1)-1
     for i in size(M,2):-1:1
@@ -231,14 +235,14 @@ function prune_candidates(M::Matrix{Float64},ws::CertWorkspace,eps::Float64,eps_
                 min_ath += (a > 0) ? a*ws.node_lb[l] : a*ws.node_ub[l]
             end
             na = sqrt(norm2)
-            if(na >= 1e-14 && min_ath-tol*norm1 > (-M[end,i]-eps)-eps_gap*na+tol*na)
+            if(na >= 1e-14 && min_ath-tol*norm1 > (-M[end,i]-tol_at(eps,i))-eps_gap*na+tol*na)
                 push!(pos_cands,cands[i]);
                 deleteat!(cands,i);
                 continue
             end
         end
         ws.Ath[:,ws.m+1] .= view(M,1:size(M,1)-1,i);
-        ws.bth[ws.m+1] = -M[end,i]-eps;
+        ws.bth[ws.m+1] = -M[end,i]-tol_at(eps,i);
         # Normalize
         k=normalize_halfplane!(ws.Ath,ws.bth,ws.m+1;rhs_offset=eps_gap)-ws.m
         if(k<0)
@@ -369,7 +373,7 @@ function setup_workspace(P_theta,m_max)::CertWorkspace
     ws = CertWorkspace(A,b,blower,zeros(Cint,m_max),Region[],0,0,0,
                        p,max_radius,falses(0,0),State[],0,Dict(),
                        Float64.(P_theta.lb),Float64.(P_theta.ub),Float64.(P_theta.lb),Float64.(P_theta.ub),zeros(nth,32),0,0,
-                       daqp_u,daqp_primal_tol,false,0,(-1,-1),Int64[],Int64[]);
+                       daqp_u,daqp_primal_tol,false,0,(-1,-1),Int64[],Int64[],nothing);
 
     DAQP.init_c_workspace_ldp(p,ws.Ath,ws.bth,ws.bth_lower,ws.sense_feasibility;max_radius)
 
@@ -399,6 +403,8 @@ function extract_regions(region::Region, ws::CertWorkspace;minrep_regions=false)
 end
 ## Terminate a region
 function terminate(region::Region,ws::CertWorkspace,opts::CertSettings,storage_level::Int8)
+    # Refactorization in DAQP
+    region.state == OPTIMAL && length(region.D) > 2 && minimum(region.D) < opts.refactor_tol && (region.iter += 1)
 
     # Run termination_callbacks
     for callback in opts.termination_callbacks

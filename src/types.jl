@@ -133,6 +133,7 @@ function Region(AS::Vector{Int64},A::Matrix{Float64},b::Vector{Float64},prob::Du
     for (k,ind) in enumerate(AS)
         m = prob.M[:,ind]
         L,D=updateLDLadd(L,D,prob.M[:,AS[1:k-1]]'*m,m'*m;sing_tol)
+        k > prob.n && (D[end] = 0) # (see region_add_constraint)
     end
     IS = trues(n_constr)
     IS[AS] .= false
@@ -146,9 +147,16 @@ end
 
 Base.@kwdef mutable struct CertSettings
     eps_primal::Float64 = 1e-6
+    # Primal tolerance for each (normalized) constraint, instead of eps_primal (empty: eps_primal is used for all).
+    # DAQP in C uses eps_primal/||M_i||, where M_i is row i of A/R (H = R'R) before the normalization (see daqp_c_settings)
+    primal_tols::Vector{Float64} = Float64[]
     eps_dual::Float64 = 0
     eps_zero::Float64 = 1e-10
     sing_tol::Float64 = 1e-9 # Pivots below this are zero, i.e., the working set is singular (daqp_jl: 1e-9, DAQP in C: 3.7e-11)
+    c_factorization::Bool = false # Update the factorization of the working set with the C code in DAQP (which might reorder the working set)
+    # DAQP in C refactorizes the working set at the optimum (which takes an iteration) if a pivot is below this and there are
+    # more than two active constraints (C: 1e-9, but never in branch and bound. 0: never)
+    refactor_tol::Float64 = 0
     eps_gap::Float64  = 1e-6
     eps_cheby::Float64  = 1e-14
     verbose::Int8 = 2
@@ -181,6 +189,33 @@ Base.@kwdef mutable struct CertSettings
     box_tightening_threshold::Int64 = 0 # Tighten the box of a region with 2n_θ LDPs if at least this many candidates are not decided by it (0: never)
 end
 
+"""
+    opts = daqp_c_settings(mpQP; primal_tol=1e-6, kwargs...)
+
+Settings for certifying the C implementation of DAQP (with default settings) for the QP `mpQP`. The default `CertSettings`
+instead correspond to the Julia implementation `daqp_jl`, which has other tolerances and does not scale the primal tolerance
+with the normalization of the constraints. Other settings in `CertSettings` can be given as keyword arguments.
+"""
+function daqp_c_settings(mpQP; primal_tol=1e-6, kwargs...)
+    R = cholesky((mpQP.H+mpQP.H')/2)
+    primal_tols = [primal_tol/norm(m) for m in eachrow(mpQP.A/R.U)]
+    return CertSettings(;eps_primal=primal_tol, primal_tols, eps_dual=1e-12, eps_zero=1e-11, sing_tol=3.7e-11,
+                        c_factorization=true, refactor_tol=1e-9, kwargs...)
+end
+
+# Workspace for updating the factorization of the working set with the C code in DAQP (see cfactorization.jl)
+struct CFactorization
+    work::Vector{DAQPBase.Workspace}
+    M::Matrix{Float64} # (n x m, i.e., the rows are stored consecutively, as in DAQP)
+    sense::Vector{Cint}
+    L::Vector{Float64} # Packed rows, including the unit diagonal
+    D::Vector{Float64}
+    lam::Vector{Float64}
+    WS::Vector{Cint}
+    scratch::Matrix{Float64} # lam_star, xldl, zldl, u
+    settings::Vector{DAQP.DAQPSettings}
+end
+
 mutable struct CertWorkspace
     Ath::Matrix{Float64}
     bth::Vector{Float64}
@@ -210,6 +245,7 @@ mutable struct CertWorkspace
     warm_key::Tuple{Int64,Int64} # (region, number of constraints) that warm_WS belongs to
     warm_WS::Vector{Int64} # Optimal working set of the current region
     warm_hint::Vector{Int64} # warm_WS of the current region (inherited, updated in place by warm_start!)
+    factorization::Union{Nothing,CFactorization} # Used if opts.c_factorization
 end
 
 

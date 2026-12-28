@@ -52,6 +52,13 @@ Current limitations of the distributed mode:
 2. It does not support callbacks (`rm_callbacks`, `add_callbacks`, `termination_callbacks`, `pop_callbacks`, `conditioned_callbacks`).
 3. Workers should be started with the same project environment, which is typically what you want on an HPC cluster as well.
 
+## Certifying the C implementation of DAQP
+The default settings correspond to the Julia implementation `daqp_jl` in DAQPBase. The C implementation has other tolerances, which can matter, for example, if some constraints are almost parallel. Use `daqp_c_settings` to certify it:
+```julia
+opts = daqp_c_settings(mpQP; verbose=0)
+(part,iter_max) = certify(mpQP,P_theta,AS;opts);
+```
+
 ## Settings for efficiency
 The following settings in `CertSettings` reduce the time spent on the feasibility problems (LPs) that are solved during the certification. They are all enabled by default and do not change the certified partition.
 

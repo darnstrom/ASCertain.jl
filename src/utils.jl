@@ -108,7 +108,8 @@ function merged_certify(prob::DualLPCertProblem,P_theta,AS0,opts)
         x = prob.d[:,AS]/(prob.M[AS,:]')
         μ=prob.d[:,.!AS]-x*(prob.M[.!AS,:])'
         Ath = [P_theta.A I(nth) -I(nth) -μ[1:end-1,:]];
-        bth = [P_theta.b;P_theta.ub;P_theta.lb; μ[end,:].+opts.eps_primal];
+        ϵp = isempty(opts.primal_tols) ? opts.eps_primal : opts.primal_tols[.!AS]
+        bth = [P_theta.b;P_theta.ub;P_theta.lb; μ[end,:].+ϵp];
         AS_int = inds_constr[AS];
         push!(exp_sol,(x=x,Ath=Ath,bth=bth, state=ASs_state[j]))
     end
