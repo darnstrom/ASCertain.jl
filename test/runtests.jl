@@ -169,6 +169,35 @@ end
     end
 end
 
+@testset "Primal tolerance for each constraint" begin
+    # DAQP (in C) scales primal_tol with the normalization of the constraints (large tolerance to make it visible)
+    primal_tol = 1e-2
+    n_diff, n_diff_unscaled = 0, 0
+    for seed in 1:4
+        Random.seed!(seed)
+        n,m,nth = 4,10,2
+        M = randn(n,n)
+        H,f,f_theta,A,b,W = M*M'+0.1*I,randn(n),randn(n,nth),randn(m,n),rand(m),randn(m,nth)
+        mpQP = ASCertain.MPQP(H,reshape(f,:,1),f_theta,zeros(0,0),A,reshape(b,:,1),W)
+        P_theta = (A=zeros(nth,0),b=zeros(0),ub=ones(nth),lb=-ones(nth))
+        primal_tols = primal_tol*[1/norm(r) for r in eachrow(A/cholesky(Symmetric(H)).U)]
+        optss = (CertSettings(verbose=0,eps_primal=primal_tol,primal_tols=primal_tols), CertSettings(verbose=0,eps_primal=primal_tol))
+        parts = [certify(mpQP,P_theta,Int[];opts=o)[1] for o in optss]
+        for _ in 1:500
+            θ = 2*rand(nth).-1
+            d = DAQP.Model()
+            DAQP.settings(d,Dict(:primal_tol=>primal_tol))
+            DAQP.setup(d,copy(H),f+f_theta*θ,copy(A),b+W*θ,fill(-1e30,m),zeros(Cint,m))
+            iter = DAQP.solve(d)[4].iterations
+            iters = [[part[i].iter for i in ASCertain.pointlocation(θ,part)] for part in parts]
+            n_diff += iters[1] != [iter]
+            n_diff_unscaled += iters[2] != [iter]
+        end
+    end
+    @test n_diff == 0
+    @test n_diff_unscaled > 0
+end
+
 @testset "Witnesses" begin
     # Avoiding LPs with witness points/box bounds should not change the partition
     mpQP_w,P_theta_w = ASCertain.generate_mpQP(5,8,2)

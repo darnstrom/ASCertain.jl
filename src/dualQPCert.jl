@@ -44,10 +44,12 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
 
     # Compute μ
     μ = compute_slack(region,prob,ind_cands)
+    # Set primal tolerance
+    ϵp = isempty(opts.primal_tols) ? opts.eps_primal : opts.primal_tols[ind_cands];
 
     # Tighten the box of the region (inherited by its subtree) if many candidates cannot be decided by it
     if(opts.use_witnesses && opts.box_tightening_threshold > 0 && !isempty(region.box) &&
-       count_box_undecided(μ,ws,opts.eps_primal-opts.delta_mu,opts.eps_gap) >= opts.box_tightening_threshold)
+       count_box_undecided(μ,ws,ϵp.-opts.delta_mu,opts.eps_gap) >= opts.box_tightening_threshold)
         projection_box!(region,ws)
     end
 
@@ -58,12 +60,10 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
     for callback in opts.add_callbacks
         callback(region,ws,opts,μ);
     end
-    # Set primal tolerance
-    ϵp = opts.eps_primal;
     # Only i s.t. μᵢ(θ) < -ϵ can be added
     negative_cands = collect(1:length(ind_cands));
     pos_cands = Int64[]; 
-    prune_candidates(μ,ws,ϵp-opts.delta_mu,opts.eps_gap,negative_cands,pos_cands;use_witnesses=opts.use_witnesses);
+    prune_candidates(μ,ws,ϵp.-opts.delta_mu,opts.eps_gap,negative_cands,pos_cands;use_witnesses=opts.use_witnesses);
     region.feas_cons[ind_cands[pos_cands]].=1;
 
     # Θʲ=∅ ∀j ⟹ Θ* = Θ  
@@ -81,36 +81,8 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
     end
 
     # Compute added regions
-    n_cands = length(negative_cands);
-    Ath_tmp = @view ws.Ath[:,(ws.m+1):(ws.m+n_cands)];
-    bth_tmp = @view ws.bth[(ws.m+1):(ws.m+n_cands)];
     for i in negative_cands
-        k=0;
-        for j in negative_cands
-            if(i==j)
-                # μᵢ(θ) < -ϵ 
-                Ath_tmp[:,k+1] .= μ[1:end-1,i];
-                bth_tmp[k+1] = -μ[end,i]-ϵp
-                bth_tmp[k+1] += opts.delta_mu; # Take into account round-off errors 
-            else
-                # μᵢ(θ) < μⱼ(θ)
-                Ath_tmp[:,k+1] = μ[1:end-1,i]-μ[1:end-1,j];
-                bth_tmp[k+1] = -μ[end,i]+μ[end,j];
-                if istie(view(Ath_tmp,:,k+1), bth_tmp[k+1], max(norm(view(μ,:,i)),norm(view(μ,:,j))))
-                    j < i ? (k=-1; break) : continue
-                end
-                bth_tmp[k+1] += 2*opts.delta_mu  # Take into account round-off errors
-            end
-            # Normalize
-            k=normalize_halfplane!(Ath_tmp,bth_tmp,k+1;rhs_offset=opts.eps_gap)
-            (k==-1)&& break; # Trivially infeasible
-        end
-        # Check if Θᵢ ≂̸ ∅
-        if(k>=0 && (j_wit = find_feasible_point(ws,k,opts.use_witnesses)) > 0)
-            new_region=spawn_region(region,ind_cands[i],Ath_tmp[:,1:k],bth_tmp[1:k],Float64[],prob;opts.sing_tol);
-            new_region.witness = witness_point(ws,j_wit,opts.use_witnesses)
-            push!(partition,new_region);
-        end
+        added_regions!(partition,region,prob,opts,ws,μ,ϵp,ind_cands,negative_cands,i,1,0)
     end
 
     if(opts.prune_subsequences && length(partition) > npart0)   
@@ -120,7 +92,7 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
     k=0;
     for neg_ind in negative_cands #for j ∈ AS  : j≂̸i
         ws.Ath[:,ws.m+k+1] = -μ[1:end-1,neg_ind];
-        ws.bth[ws.m+k+1] = μ[end,neg_ind]+ ϵp
+        ws.bth[ws.m+k+1] = μ[end,neg_ind]+ tol_at(ϵp,neg_ind)
         ws.bth[ws.m+k+1] += opts.delta_mu; # Take into account round-off errors
 
         #Normalize
@@ -137,6 +109,48 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
     end
 
     return nothing 
+end
+
+## Add regions where candidate i is added, i.e., where μᵢ(θ) < -ϵᵢ and μᵢ(θ) < μⱼ(θ) for all j with μⱼ(θ) < -ϵⱼ
+# The conditions for cands[1:pos-1] are ws.Ath[:,ws.m+1:ws.m+k]. If ϵⱼ > ϵᵢ, the most violated constraint j might be within its
+# tolerance => also the region where μⱼ(θ) ≤ μᵢ(θ) and μⱼ(θ) ≥ -ϵⱼ
+function added_regions!(partition,region,prob,opts,ws,μ,ϵp,ind_cands,cands,i,pos,k)
+    m = ws.m
+    halfplane!(k,a,b) = (ws.Ath[:,m+k+1] .= a; ws.bth[m+k+1] = b;
+                         max(normalize_halfplane!(ws.Ath,ws.bth,m+k+1;rhs_offset=opts.eps_gap)-m,-1))
+    μi = @view μ[1:end-1,i]
+    while pos <= length(cands)
+        j = cands[pos]; pos += 1
+        if(i==j)
+            # μᵢ(θ) < -ϵ (delta_mu takes into account round-off errors)
+            k = halfplane!(k,μi,-μ[end,i]-tol_at(ϵp,i)+opts.delta_mu)
+        else
+            μj = @view μ[1:end-1,j]
+            Δϵ = tol_at(ϵp,j)-tol_at(ϵp,i)
+            if(Δϵ > opts.eps_gap*max(norm(μi),norm(μj))) # (otherwise empty)
+                # μⱼ(θ) ≤ μᵢ(θ), μⱼ(θ) ≥ -ϵⱼ
+                tie = istie(μi-μj, μ[end,j]-μ[end,i], max(norm(view(μ,:,i)),norm(view(μ,:,j))))
+                kj = tie ? (j < i ? k : -1) : halfplane!(k,μj-μi,μ[end,i]-μ[end,j]+2*opts.delta_mu)
+                kj >= 0 && (kj = halfplane!(kj,-μj,μ[end,j]+tol_at(ϵp,j)+opts.delta_mu))
+                if(kj >= 0 && find_feasible_point(ws,kj,opts.use_witnesses) > 0)
+                    added_regions!(partition,region,prob,opts,ws,μ,ϵp,ind_cands,cands,i,pos,kj)
+                end
+            end
+            # μᵢ(θ) < μⱼ(θ)
+            if(istie(μi-μj, μ[end,j]-μ[end,i], max(norm(view(μ,:,i)),norm(view(μ,:,j)))))
+                j < i ? (return nothing) : continue
+            end
+            k = halfplane!(k,μi-μj,-μ[end,i]+μ[end,j]+2*opts.delta_mu)
+        end
+        k == -1 && return nothing # Trivially infeasible
+    end
+    # Check if Θᵢ ≂̸ ∅
+    if((j_wit = find_feasible_point(ws,k,opts.use_witnesses)) > 0)
+        new_region=spawn_region(region,ind_cands[i],ws.Ath[:,m+1:m+k],ws.bth[m+1:m+k],Float64[],prob;opts.sing_tol);
+        new_region.witness = witness_point(ws,j_wit,opts.use_witnesses)
+        push!(partition,new_region);
+    end
+    return nothing
 end
 
 ## Remove constraint

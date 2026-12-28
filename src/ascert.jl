@@ -167,7 +167,7 @@ function projection_box!(reg::Region,ws::CertWorkspace)
 end
 
 # Number of candidates i with a nonempty bound test for {θ : μᵢ(θ) < -eps} (as in prune_candidates and box_infeasible)
-function count_box_undecided(μ::Matrix{Float64},ws::CertWorkspace,eps::Float64,eps_gap::Float64)
+function count_box_undecided(μ::Matrix{Float64},ws::CertWorkspace,eps,eps_gap::Float64)
     tol = unsafe_load(ws.daqp_primal_tol)
     nth = size(ws.Ath,1)
     a = zeros(nth)
@@ -176,7 +176,7 @@ function count_box_undecided(μ::Matrix{Float64},ws::CertWorkspace,eps::Float64,
         na = norm(view(μ,1:nth,i))
         na < 1e-14 && continue
         a .= view(μ,1:nth,i) ./ na
-        box_infeasible(ws,a,(-μ[end,i]-eps)/na-eps_gap,tol) || (n += 1)
+        box_infeasible(ws,a,(-μ[end,i]-tol_at(eps,i))/na-eps_gap,tol) || (n += 1)
     end
     return n
 end
@@ -214,11 +214,15 @@ function tighten_box!(lb,ub,A,b,c)
     end
 end
 
+# Tolerance for candidate i (eps is either the same for all candidates or a vector)
+tol_at(eps::Real,i) = eps
+tol_at(eps::AbstractVector,i) = eps[i]
+
 ## Prune candidates
 # Determine candidates in M that yields a nonempty region
 # when intersected with the reg.A th<= reg.b.
 # The index of such feasible rows are retained in the vector cands
-function prune_candidates(M::Matrix{Float64},ws::CertWorkspace,eps::Float64,eps_gap::Float64,cands::Vector{Int64},pos_cands::Vector{Int64};use_witnesses=false)
+function prune_candidates(M::Matrix{Float64},ws::CertWorkspace,eps,eps_gap::Float64,cands::Vector{Int64},pos_cands::Vector{Int64};use_witnesses=false)
     tol = unsafe_load(ws.daqp_primal_tol)
     nth = size(M,1)-1
     for i in size(M,2):-1:1
@@ -231,14 +235,14 @@ function prune_candidates(M::Matrix{Float64},ws::CertWorkspace,eps::Float64,eps_
                 min_ath += (a > 0) ? a*ws.node_lb[l] : a*ws.node_ub[l]
             end
             na = sqrt(norm2)
-            if(na >= 1e-14 && min_ath-tol*norm1 > (-M[end,i]-eps)-eps_gap*na+tol*na)
+            if(na >= 1e-14 && min_ath-tol*norm1 > (-M[end,i]-tol_at(eps,i))-eps_gap*na+tol*na)
                 push!(pos_cands,cands[i]);
                 deleteat!(cands,i);
                 continue
             end
         end
         ws.Ath[:,ws.m+1] .= view(M,1:size(M,1)-1,i);
-        ws.bth[ws.m+1] = -M[end,i]-eps;
+        ws.bth[ws.m+1] = -M[end,i]-tol_at(eps,i);
         # Normalize
         k=normalize_halfplane!(ws.Ath,ws.bth,ws.m+1;rhs_offset=eps_gap)-ws.m
         if(k<0)

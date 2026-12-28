@@ -146,6 +146,9 @@ end
 
 Base.@kwdef mutable struct CertSettings
     eps_primal::Float64 = 1e-6
+    # Primal tolerance for each (normalized) constraint, instead of eps_primal (empty: eps_primal is used for all).
+    # DAQP in C uses eps_primal/||M_i||, where M_i is row i of A/R (H = R'R) before the normalization
+    primal_tols::Vector{Float64} = Float64[]
     eps_dual::Float64 = 0
     eps_zero::Float64 = 1e-10
     sing_tol::Float64 = 1e-9 # Pivots below this are zero, i.e., the working set is singular (daqp_jl: 1e-9, DAQP in C: 3.7e-11)
