@@ -100,6 +100,18 @@ end
     @test sum(abs.(diff_iters))==0 # Agreement with MC simulations
 end
 
+@testset "Warm start with consecutive removals" begin
+    # At least three constraints in AS0 => the choice in the second removal depends on the dual iterate after the first
+    A = [-4.0 0 3; -4 3 0; 5 0 0]
+    mpQP_r = ASCertain.MPQP(Matrix(1.0I,3,3),zeros(3,1),zeros(3,1),zeros(1,1),
+                            A,reshape([15.0,6,-3],3,1),reshape([1.0,0,0],3,1),Int[],zeros(Cint,3))
+    P_r = (A=zeros(1,0),b=Float64[],lb=[-1.0],ub=[1.0])
+    part,iter_max = certify(mpQP_r,P_r,[1,2,3];opts=CertSettings(verbose=0))
+    iter = DAQP.daqp_jl(QP(mpQP_r,[0.0]),[1,2,3])[5]
+    @test only(part).AS == [3]
+    @test iter_max == only(part).iter == iter == 5
+end
+
 # Leaves of a partition with a nonempty interior (Chebyshev radius > 1e-6) and the worst-case number of
 # iterations. (Regions that are empty up to the tolerances can differ between equivalent settings,
 # since round-off level differences can change decisions there.)
