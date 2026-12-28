@@ -280,6 +280,50 @@ end
     end
 end
 
+@testset "Factorization in C" begin
+    # Warm starts with almost parallel constraints, for which DAQP reorders the working set (daqp_pivot_last),
+    # drops dependent constraints from the initial working set, and refactorizes the working set at the optimum
+    n,m,nth = 6,14,2
+    n_reordered = 0
+    for (seed,δ) in ((1,1e-4),(2,1e-4),(3,1e-5),(4,1e-5),(5,1e-6),(3479,1e-4))
+        Random.seed!(seed)
+        M = randn(n,n)
+        H,f,f_theta,A,b,W = M*M'+0.01*I,randn(n),randn(n,nth),randn(m,n),1 .+rand(m),randn(m,nth)
+        for (i,j) in ((2,1),(4,3),(6,5))
+            A[i,:], b[i], W[i,:] = A[j,:]+δ*randn(n), b[j]+δ*randn(), W[j,:]+δ*randn(nth)
+        end
+        mpQP = ASCertain.MPQP(H,reshape(f,:,1),f_theta,zeros(0,0),A,reshape(b,:,1),W)
+        P_theta = (A=zeros(nth,0),b=zeros(0),ub=ones(nth),lb=-ones(nth))
+        parts = [certify(mpQP,P_theta,[1,2,5];opts=daqp_c_settings(mpQP;verbose=0,storage_level=2,c_factorization))[1]
+                 for c_factorization in (true,false)]
+        n_diff_iter,n_diff_order,n_diff_D = 0,0,0
+        θs = [2*rand(nth).-1 for _ in 1:200]
+        seed == 3479 && push!(θs,[0.9036589305587945, 0.9950939610136489])
+        for θ in θs
+            inds = [ASCertain.pointlocation(θ,part) for part in parts]
+            all(length.(inds) .== 1) || continue
+            r,r_jl = parts[1][inds[1][1]],parts[2][inds[2][1]]
+            d = DAQP.Model()
+            DAQP.setup(d,copy(H),f+f_theta*θ,copy(A),b+W*θ,fill(-1e30,m),Cint[i in (1,2,5) for i in 1:m])
+            exitflag,info = DAQP.solve(d)[3:4]
+            GC.@preserve d begin
+                work = unsafe_load(Ptr{DAQP.Workspace}(d.work))
+                WS = [unsafe_load(work.WS,i)+1 for i in 1:work.n_active]
+                D = [unsafe_load(work.D,i) for i in 1:work.n_active]
+            end
+            n_diff_iter += r.iter != info.iterations
+            exitflag == DAQP.OPTIMAL || continue
+            n_diff_order += r.AS != WS && sort(WS) != WS # (a refactorized working set is sorted)
+            n_diff_D += r.AS == WS && !isapprox(r.D,D;atol=1e-8)
+            n_reordered += r.AS != r_jl.AS
+        end
+        @test n_diff_iter == 0
+        @test n_diff_order == 0
+        @test n_diff_D == 0
+    end
+    @test n_reordered > 0
+end
+
 @testset "Witnesses" begin
     # Avoiding LPs with witness points/box bounds should not change the partition
     mpQP_w,P_theta_w = ASCertain.generate_mpQP(5,8,2)

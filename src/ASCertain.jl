@@ -10,6 +10,7 @@ export certify, merged_certify,
        CertSettings, daqp_c_settings
 @enum State REMOVE ADD OPTIMAL INFEASIBLE ITERLIM UNBOUNDED
 include("types.jl");
+include("cfactorization.jl");
 include("ascert.jl");
 include("distribute.jl");
 

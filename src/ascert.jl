@@ -11,7 +11,7 @@ function certify(prob::CertProblem,P_theta,AS::Vector{Int64},opts::CertSettings;
     # Pack initial region in the form A'θ ≤ b
     A = [Matrix{Float64}(I,nth,nth) Matrix{Float64}(-I,nth,nth) P_theta.A];
     b = [P_theta.ub;-P_theta.lb;P_theta.b];
-    R0 = Region(AS,A,b,prob;opts.sing_tol);
+    R0 = initial_region(AS,A,b,prob,opts);
     opts.use_region_box && (R0.box = [Float64.(P_theta.lb) Float64.(P_theta.ub)])
     if(opts.compute_flops)
         R0.kappa[:flops]= [0,0,0,0];
@@ -373,7 +373,7 @@ function setup_workspace(P_theta,m_max)::CertWorkspace
     ws = CertWorkspace(A,b,blower,zeros(Cint,m_max),Region[],0,0,0,
                        p,max_radius,falses(0,0),State[],0,Dict(),
                        Float64.(P_theta.lb),Float64.(P_theta.ub),Float64.(P_theta.lb),Float64.(P_theta.ub),zeros(nth,32),0,0,
-                       daqp_u,daqp_primal_tol,false,0,(-1,-1),Int64[],Int64[]);
+                       daqp_u,daqp_primal_tol,false,0,(-1,-1),Int64[],Int64[],nothing);
 
     DAQP.init_c_workspace_ldp(p,ws.Ath,ws.bth,ws.bth_lower,ws.sense_feasibility;max_radius)
 
@@ -403,6 +403,8 @@ function extract_regions(region::Region, ws::CertWorkspace;minrep_regions=false)
 end
 ## Terminate a region
 function terminate(region::Region,ws::CertWorkspace,opts::CertSettings,storage_level::Int8)
+    # Refactorization in DAQP
+    region.state == OPTIMAL && length(region.D) > 2 && minimum(region.D) < opts.refactor_tol && (region.iter += 1)
 
     # Run termination_callbacks
     for callback in opts.termination_callbacks

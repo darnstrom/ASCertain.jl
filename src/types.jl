@@ -153,6 +153,10 @@ Base.@kwdef mutable struct CertSettings
     eps_dual::Float64 = 0
     eps_zero::Float64 = 1e-10
     sing_tol::Float64 = 1e-9 # Pivots below this are zero, i.e., the working set is singular (daqp_jl: 1e-9, DAQP in C: 3.7e-11)
+    c_factorization::Bool = false # Update the factorization of the working set with the C code in DAQP (which might reorder the working set)
+    # DAQP in C refactorizes the working set at the optimum (which takes an iteration) if a pivot is below this and there are
+    # more than two active constraints (C: 1e-9, but never in branch and bound. 0: never)
+    refactor_tol::Float64 = 0
     eps_gap::Float64  = 1e-6
     eps_cheby::Float64  = 1e-14
     verbose::Int8 = 2
@@ -195,7 +199,21 @@ with the normalization of the constraints. Other settings in `CertSettings` can 
 function daqp_c_settings(mpQP; primal_tol=1e-6, kwargs...)
     R = cholesky((mpQP.H+mpQP.H')/2)
     primal_tols = [primal_tol/norm(m) for m in eachrow(mpQP.A/R.U)]
-    return CertSettings(;eps_primal=primal_tol, primal_tols, eps_dual=1e-12, eps_zero=1e-11, sing_tol=3.7e-11, kwargs...)
+    return CertSettings(;eps_primal=primal_tol, primal_tols, eps_dual=1e-12, eps_zero=1e-11, sing_tol=3.7e-11,
+                        c_factorization=true, refactor_tol=1e-9, kwargs...)
+end
+
+# Workspace for updating the factorization of the working set with the C code in DAQP (see cfactorization.jl)
+struct CFactorization
+    work::Vector{DAQPBase.Workspace}
+    M::Matrix{Float64} # (n x m, i.e., the rows are stored consecutively, as in DAQP)
+    sense::Vector{Cint}
+    L::Vector{Float64} # Packed rows, including the unit diagonal
+    D::Vector{Float64}
+    lam::Vector{Float64}
+    WS::Vector{Cint}
+    scratch::Matrix{Float64} # lam_star, xldl, zldl, u
+    settings::Vector{DAQP.DAQPSettings}
 end
 
 mutable struct CertWorkspace
@@ -227,6 +245,7 @@ mutable struct CertWorkspace
     warm_key::Tuple{Int64,Int64} # (region, number of constraints) that warm_WS belongs to
     warm_WS::Vector{Int64} # Optimal working set of the current region
     warm_hint::Vector{Int64} # warm_WS of the current region (inherited, updated in place by warm_start!)
+    factorization::Union{Nothing,CFactorization} # Used if opts.c_factorization
 end
 
 

@@ -148,11 +148,18 @@ function added_regions!(partition,region,prob,opts,ws,μ,ϵp,ind_cands,cands,i,p
     end
     # Check if Θᵢ ≂̸ ∅
     if((j_wit = find_feasible_point(ws,k,opts.use_witnesses)) > 0)
-        new_region=spawn_region(region,ind_cands[i],ws.Ath[:,m+1:m+k],ws.bth[m+1:m+k],Float64[],prob;opts.sing_tol);
+        new_region=spawn_region(region,ind_cands[i],ws.Ath[:,m+1:m+k],ws.bth[m+1:m+k],Float64[],prob;opts.sing_tol,cfact=c_factorization(ws,prob,opts));
         new_region.witness = witness_point(ws,j_wit,opts.use_witnesses)
         push!(partition,new_region);
     end
     return nothing
+end
+
+# p = -G⁻¹eᵢ/(G⁻¹eᵢ)ᵢ for G = LDL'
+function dependency_direction(L,D,i)
+    U = UnitLowerTriangular(L)
+    p = U'\((U\Float64.(1:length(D) .== i))./D)
+    return p./(-p[i])
 end
 
 ## Remove constraint
@@ -176,7 +183,8 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
     # TODO Singulariy only needs to be checked directly after addition...
     # TODO Pivoting...
     # Check singularity
-    singular_ind = findfirst(<(opts.sing_tol),region.D) # Same tolerance as for zero pivots in updateLDLadd
+    # Same tolerance as for zero pivots in updateLDLadd (DAQP in C only checks the last pivot)
+    singular_ind = opts.c_factorization ? (region.D[end] < opts.sing_tol ? n_active : nothing) : findfirst(<(opts.sing_tol),region.D)
     singular = !isnothing(singular_ind);
 
     # Compute λᶜ (Constrained stationary point)
@@ -244,7 +252,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
                 # Direction G⁻¹eᵢ => Lam is projected onto the reduced working set (preserves the order of the ratios α)
                 L = UnitLowerTriangular(region.L)
                 p̂ = L'\((L\Float64.(1:n_active .== i))./region.D)
-                new_region = spawn_region(region,-i,Ath_tmp[:,1:k],bth_tmp[1:k],p̂,prob;opts.sing_tol);
+                new_region = spawn_region(region,-i,Ath_tmp[:,1:k],bth_tmp[1:k],p̂,prob;opts.sing_tol,cfact=c_factorization(ws,prob,opts));
                 new_region.witness = witness_point(ws,j_wit,opts.use_witnesses)
                 push!(partition,new_region);
             end
@@ -253,7 +261,10 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
     elseif(region.add_ind > 0) # A constraint had been added to AS (Case b1) 
         # Compute λ* and/or p̂ 
         if(!singular)
-            p̂= -DAQP.compute_singulardirection(region.L,region.D,length(region.D))
+            # -G⁻¹eᵢ, where i is the added constraint (which is last, unless the working set has been reordered)
+            i_add = something(findfirst(==(region.add_ind),region.AS),n_active)
+            p̂= i_add == n_active ? -DAQP.compute_singulardirection(region.L,region.D,n_active) :
+                dependency_direction(region.L,region.D,i_add)
         else
             p̂= -DAQP.compute_singulardirection(region.L,region.D,singular_ind)
         end
@@ -263,7 +274,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
             region.feas_cons[i] = dot(view(prob.MM,i,region.AS),p̂) < 0
         end
         feas_inds = Int64[]
-        for i in 1:(n_active-1) # Never check last because p̂[end] < 0 after addition...
+        for i in 1:n_active # (p̂ < 0 for the added constraint)
             if((prob.senses[region.AS[i]]&DAQP.IMMUTABLE == 0) && p̂[i]>opts.eps_zero)
                 push!(feas_inds,i);
             end
@@ -328,7 +339,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
 
             # Check if Θᵢ≂̸ ∅
             if((j_wit = find_feasible_point(ws,k,opts.use_witnesses)) > 0)
-                new_region = spawn_region(region,-i,Ath_tmp[:,1:k],bth_tmp[1:k],p̂,prob;opts.sing_tol);
+                new_region = spawn_region(region,-i,Ath_tmp[:,1:k],bth_tmp[1:k],p̂,prob;opts.sing_tol,cfact=c_factorization(ws,prob,opts));
                 new_region.witness = witness_point(ws,j_wit,opts.use_witnesses)
                 push!(partition,new_region);
             end
@@ -360,7 +371,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
     return nothing 
 end
 ## Spawn region
-function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vector{Float64}, p̂, prob::DualCertProblem; sing_tol=1e-9)
+function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vector{Float64}, p̂, prob::DualCertProblem; sing_tol=1e-9, cfact=nothing)
     n_active = length(region.AS);
     new_region=Region(copy(region.IS), copy(region.AS),
                       Ath,bth, REMOVE,region.iter+1,
@@ -374,9 +385,9 @@ function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vecto
                       isempty(region.kappa) ? Dict{Symbol,Any}() : deepcopy(region.kappa),
                       zeros(0),region.box,region.box_m,copy(region.warm_WS));
     if(i>0) # add
-        region_add_constraint(i,region,new_region,prob;sing_tol)
+        region_add_constraint(i,region,new_region,prob;sing_tol,cfact)
     else # remove 
-        region_remove_constraint(abs(i),region,new_region,prob,p̂)
+        region_remove_constraint(abs(i),region,new_region,prob,p̂;cfact)
     end
     # Update parent
     new_region.ASs[:, 1:end-1] = region.ASs;
@@ -384,7 +395,18 @@ function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vecto
     return new_region
 end
 ## Update AS & LDL for region
-function region_add_constraint(add_ind,src, dest, prob; sing_tol=1e-9)
+function region_add_constraint(add_ind,src, dest, prob; sing_tol=1e-9, cfact=nothing)
+    if(!isnothing(cfact))
+        dest.AS,dest.L,dest.D,order = c_add(cfact,src.AS,src.L,src.D,add_ind)
+        dest.IS[add_ind] = false;
+        for (k,j) in enumerate(order)
+            dest.Lam[:,k] .= j > length(src.AS) ? 0.0 : @view src.Lam[:,j]
+        end
+        haskey(src.kappa, :flops) && flops_add_constraint(src,size(prob.M,1));
+        dest.add_ind=add_ind;
+        dest.reuse_ind=length(dest.AS)-1;
+        return
+    end
     m = @view prob.M[:,add_ind];
     b = m'* @view prob.M[:,src.AS]
     bet = m'*m
@@ -400,17 +422,19 @@ function region_add_constraint(add_ind,src, dest, prob; sing_tol=1e-9)
     dest.reuse_ind=length(dest.AS)-1;
 end
 
-function region_remove_constraint(rm_ind,src, dest, prob, p̂)
+function region_remove_constraint(rm_ind,src, dest, prob, p̂; cfact=nothing)
     n_active = length(src.AS)
-    dest.L,dest.D=DAQP.updateLDLremove(src.L,src.D,rm_ind);
+    if(isnothing(cfact))
+        dest.L,dest.D=DAQP.updateLDLremove(src.L,src.D,rm_ind);
+        deleteat!(dest.AS,rm_ind);
+        order = deleteat!(collect(1:n_active),rm_ind)
+    else
+        dest.AS,dest.L,dest.D,order = c_remove(cfact,src.AS,src.L,src.D,rm_ind)
+    end
     haskey(src.kappa, :flops) && flops_remove_constraint(rm_ind,src,n_active)
     dest.IS[src.AS[rm_ind]]=true;
-    deleteat!(dest.AS,rm_ind);
     nr = size(src.Lam,1)
-    k = 0
-    for j in 1:n_active
-        j == rm_ind && continue
-        k += 1
+    for (k,j) in enumerate(order)
         if(!isempty(p̂))
             c = p̂[j]/p̂[rm_ind]
             for r in 1:nr
