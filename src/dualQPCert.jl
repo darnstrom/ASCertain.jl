@@ -107,7 +107,7 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
         end
         # Check if Θᵢ ≂̸ ∅
         if(k>=0 && (j_wit = find_feasible_point(ws,k,opts.use_witnesses)) > 0)
-            new_region=spawn_region(region,ind_cands[i],Ath_tmp[:,1:k],bth_tmp[1:k],Float64[],prob);
+            new_region=spawn_region(region,ind_cands[i],Ath_tmp[:,1:k],bth_tmp[1:k],Float64[],prob;opts.sing_tol);
             new_region.witness = witness_point(ws,j_wit,opts.use_witnesses)
             push!(partition,new_region);
         end
@@ -160,7 +160,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
     # TODO Singulariy only needs to be checked directly after addition...
     # TODO Pivoting...
     # Check singularity
-    singular_ind = findfirst(<(SING_TOL[]),region.D) # Same tolerance as for zero pivots in updateLDLadd
+    singular_ind = findfirst(<(opts.sing_tol),region.D) # Same tolerance as for zero pivots in updateLDLadd
     singular = !isnothing(singular_ind);
 
     # Compute λᶜ (Constrained stationary point)
@@ -225,7 +225,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
 
             # Check if Θᵢ≂̸ ∅
             if((j_wit = find_feasible_point(ws,k,opts.use_witnesses)) > 0)
-                new_region = spawn_region(region,-i,Ath_tmp[:,1:k],bth_tmp[1:k],Float64[],prob);
+                new_region = spawn_region(region,-i,Ath_tmp[:,1:k],bth_tmp[1:k],Float64[],prob;opts.sing_tol);
                 new_region.witness = witness_point(ws,j_wit,opts.use_witnesses)
                 push!(partition,new_region);
             end
@@ -309,7 +309,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
 
             # Check if Θᵢ≂̸ ∅
             if((j_wit = find_feasible_point(ws,k,opts.use_witnesses)) > 0)
-                new_region = spawn_region(region,-i,Ath_tmp[:,1:k],bth_tmp[1:k],p̂,prob);
+                new_region = spawn_region(region,-i,Ath_tmp[:,1:k],bth_tmp[1:k],p̂,prob;opts.sing_tol);
                 new_region.witness = witness_point(ws,j_wit,opts.use_witnesses)
                 push!(partition,new_region);
             end
@@ -341,7 +341,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
     return nothing 
 end
 ## Spawn region
-function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vector{Float64}, p̂, prob::DualCertProblem)
+function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vector{Float64}, p̂, prob::DualCertProblem; sing_tol=1e-9)
     n_active = length(region.AS);
     new_region=Region(copy(region.IS), copy(region.AS),
                       Ath,bth, REMOVE,region.iter+1,
@@ -355,7 +355,7 @@ function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vecto
                       isempty(region.kappa) ? Dict{Symbol,Any}() : deepcopy(region.kappa),
                       zeros(0),region.box,region.box_m,copy(region.warm_WS));
     if(i>0) # add
-        region_add_constraint(i,region,new_region,prob)
+        region_add_constraint(i,region,new_region,prob;sing_tol)
     else # remove 
         region_remove_constraint(abs(i),region,new_region,prob,p̂)
     end
@@ -365,11 +365,11 @@ function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vecto
     return new_region
 end
 ## Update AS & LDL for region
-function region_add_constraint(add_ind,src, dest, prob)
+function region_add_constraint(add_ind,src, dest, prob; sing_tol=1e-9)
     m = @view prob.M[:,add_ind];
     b = m'* @view prob.M[:,src.AS]
     bet = m'*m
-    dest.L,dest.D=updateLDLadd(src.L,src.D,b',bet);
+    dest.L,dest.D=updateLDLadd(src.L,src.D,b',bet;sing_tol);
     haskey(src.kappa, :flops) && flops_add_constraint(src,size(prob.M,1));
     push!(dest.AS,add_ind);
     dest.IS[add_ind] = false;

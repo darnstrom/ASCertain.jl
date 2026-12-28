@@ -124,7 +124,7 @@ mutable struct Region <:AbstractRegion
     warm_WS::Vector{Int64} # Optimal working set of the latest region LDP on its path (see warm_start!)
 end
 
-function Region(AS::Vector{Int64},A::Matrix{Float64},b::Vector{Float64},prob::DualCertProblem)
+function Region(AS::Vector{Int64},A::Matrix{Float64},b::Vector{Float64},prob::DualCertProblem;sing_tol=1e-9)
     n_constr=size(prob.M,2)
     nth= size(A,1)
     # Create initial L and D
@@ -132,7 +132,7 @@ function Region(AS::Vector{Int64},A::Matrix{Float64},b::Vector{Float64},prob::Du
     D = zeros(eltype(prob.M),0)
     for (k,ind) in enumerate(AS)
         m = prob.M[:,ind]
-        L,D=updateLDLadd(L,D,prob.M[:,AS[1:k-1]]'*m,m'*m)
+        L,D=updateLDLadd(L,D,prob.M[:,AS[1:k-1]]'*m,m'*m;sing_tol)
     end
     IS = trues(n_constr)
     IS[AS] .= false
@@ -148,6 +148,7 @@ Base.@kwdef mutable struct CertSettings
     eps_primal::Float64 = 1e-6
     eps_dual::Float64 = 0
     eps_zero::Float64 = 1e-10
+    sing_tol::Float64 = 1e-9 # Pivots below this are zero, i.e., the working set is singular (daqp_jl: 1e-9, DAQP in C: 3.7e-11)
     eps_gap::Float64  = 1e-6
     eps_cheby::Float64  = 1e-14
     verbose::Int8 = 2

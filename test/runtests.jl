@@ -137,6 +137,24 @@ end
     L,D = ASCertain.updateLDLadd(ones(1,1),[0.0],[0.5],1.0)
     @test L == [1 0; 0 1]
     @test D == [0.0,1.0]
+    # Pivot of about 1e-10 is only zero if it is below sing_tol
+    l = sqrt(1-1e-10)
+    @test ASCertain.updateLDLadd(ones(1,1),[1.0],[l],1.0)[2][2] == 0
+    @test ASCertain.updateLDLadd(ones(1,1),[1.0],[l],1.0;sing_tol=3.7e-11)[2][2] ≈ 1e-10 rtol=1e-4
+end
+
+@testset "Singularity tolerance setting" begin
+    # Almost parallel constraints (pivot of 1e-10) in the initial working set and when adding a constraint
+    A = [1.0 0; 1 1e-5; 0 1]
+    mpQP = ASCertain.MPQP([1.0 0;0 1],zeros(2,1),[1.0 0;0 1],zeros(0,0),A,ones(3,1),zeros(3,2))
+    prob = ASCertain.setup_certproblem(mpQP)
+    Ath,bth = [Matrix(1.0I,2,2) Matrix(-1.0I,2,2)],ones(4)
+    for (sing_tol,singular) in ((1e-9,true),(3.7e-11,false))
+        R0 = Region([1,2],Ath,bth,prob;sing_tol)
+        @test (R0.D[2] == 0) == singular
+        R1 = ASCertain.spawn_region(Region([1],Ath,bth,prob;sing_tol),2,Ath,bth,Float64[],prob;sing_tol)
+        @test (R1.D[2] == 0) == singular
+    end
 end
 
 @testset "Witnesses" begin

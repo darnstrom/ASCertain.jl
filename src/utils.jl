@@ -39,11 +39,10 @@ function pointlocation(th::Vector{Float64}, partition::Vector{Region};eps_gap=0.
     return inds
 end
 
-## Pivots below SING_TOL[] are zero, i.e., the working set is singular
-const SING_TOL = Ref(1e-9)
 ## updateLDLadd
 # This avoid some vcat/hcat that are currently done in DAQP.jl's version
-function updateLDLadd(L,D,b,bet;precision=Float64)
+# Pivots below sing_tol are set to zero, i.e., the working set is singular
+function updateLDLadd(L,D,b,bet;precision=Float64,sing_tol=1e-9)
     k = length(b);
     Ln = zeros(Float64,k+1,k+1); # (entries for zero pivots are not set below)
     Dn = Array{Float64}(undef,k+1);
@@ -58,10 +57,10 @@ function updateLDLadd(L,D,b,bet;precision=Float64)
         ldiv!(UnitLowerTriangular(L),b)
         d = bet
         for i = 1:k
-            D[i]>SING_TOL[] && (Ln[k+1,i] = b[i]/D[i]);
+            D[i]>sing_tol && (Ln[k+1,i] = b[i]/D[i]);
             d -= D[i]*Ln[k+1,i]^2
         end
-        (d<SING_TOL[]) && (d = 0)
+        (d<sing_tol) && (d = 0)
     end
     Dn[end] = d
     return Ln,Dn
