@@ -34,6 +34,8 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
             return nothing
         end
         region.state=OPTIMAL;
+        region.ASs=[region.ASs falses(size(region.ASs,1))];
+        region.ASs[region.AS,end].=true;
         terminate(region,ws,opts,opts.storage_level);
         return nothing 
     end
@@ -387,6 +389,8 @@ function region_add_constraint(add_ind,src, dest, prob; sing_tol=1e-9)
     b = m'* @view prob.M[:,src.AS]
     bet = m'*m
     dest.L,dest.D=updateLDLadd(src.L,src.D,b',bet;sing_tol);
+    # More than n active constraints are always linearly dependent (the pivot might be nonzero due to rounding errors)
+    length(dest.D) > prob.n && (dest.D[end] = 0)
     haskey(src.kappa, :flops) && flops_add_constraint(src,size(prob.M,1));
     push!(dest.AS,add_ind);
     dest.IS[add_ind] = false;

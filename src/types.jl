@@ -133,6 +133,7 @@ function Region(AS::Vector{Int64},A::Matrix{Float64},b::Vector{Float64},prob::Du
     for (k,ind) in enumerate(AS)
         m = prob.M[:,ind]
         L,D=updateLDLadd(L,D,prob.M[:,AS[1:k-1]]'*m,m'*m;sing_tol)
+        k > prob.n && (D[end] = 0) # (see region_add_constraint)
     end
     IS = trues(n_constr)
     IS[AS] .= false
@@ -147,7 +148,7 @@ end
 Base.@kwdef mutable struct CertSettings
     eps_primal::Float64 = 1e-6
     # Primal tolerance for each (normalized) constraint, instead of eps_primal (empty: eps_primal is used for all).
-    # DAQP in C uses eps_primal/||M_i||, where M_i is row i of A/R (H = R'R) before the normalization
+    # DAQP in C uses eps_primal/||M_i||, where M_i is row i of A/R (H = R'R) before the normalization (see daqp_c_settings)
     primal_tols::Vector{Float64} = Float64[]
     eps_dual::Float64 = 0
     eps_zero::Float64 = 1e-10
@@ -182,6 +183,19 @@ Base.@kwdef mutable struct CertSettings
     use_region_box::Bool = true # Bound each region by a box (interval propagation) for the bound test (requires use_witnesses)
     warm_start_ldp::Bool = true # Start each feasibility LDP from the optimal working set of the current region
     box_tightening_threshold::Int64 = 0 # Tighten the box of a region with 2n_θ LDPs if at least this many candidates are not decided by it (0: never)
+end
+
+"""
+    opts = daqp_c_settings(mpQP; primal_tol=1e-6, kwargs...)
+
+Settings for certifying the C implementation of DAQP (with default settings) for the QP `mpQP`. The default `CertSettings`
+instead correspond to the Julia implementation `daqp_jl`, which has other tolerances and does not scale the primal tolerance
+with the normalization of the constraints. Other settings in `CertSettings` can be given as keyword arguments.
+"""
+function daqp_c_settings(mpQP; primal_tol=1e-6, kwargs...)
+    R = cholesky((mpQP.H+mpQP.H')/2)
+    primal_tols = [primal_tol/norm(m) for m in eachrow(mpQP.A/R.U)]
+    return CertSettings(;eps_primal=primal_tol, primal_tols, eps_dual=1e-12, eps_zero=1e-11, sing_tol=3.7e-11, kwargs...)
 end
 
 mutable struct CertWorkspace

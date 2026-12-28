@@ -169,6 +169,21 @@ end
     end
 end
 
+@testset "More active constraints than variables" begin
+    # Always singular, also if the last pivot is nonzero due to rounding errors
+    n = 3
+    Ath,bth = [Matrix(1.0I,2,2) Matrix(-1.0I,2,2)],ones(4)
+    for seed in 1:20
+        Random.seed!(seed)
+        mpQP = ASCertain.MPQP(Matrix(1.0I,n,n),zeros(n,1),zeros(n,2),zeros(0,0),randn(n+1,n),ones(n+1,1),zeros(n+1,2))
+        prob = ASCertain.setup_certproblem(mpQP)
+        R = Region(collect(1:n),Ath,bth,prob;sing_tol=0.0)
+        @test all(R.D .> 0)
+        @test ASCertain.spawn_region(R,n+1,Ath,bth,Float64[],prob;sing_tol=0.0).D[end] == 0
+        @test Region(collect(1:n+1),Ath,bth,prob;sing_tol=0.0).D[end] == 0
+    end
+end
+
 @testset "Primal tolerance for each constraint" begin
     # DAQP (in C) scales primal_tol with the normalization of the constraints (large tolerance to make it visible)
     primal_tol = 1e-2
@@ -196,6 +211,73 @@ end
     end
     @test n_diff == 0
     @test n_diff_unscaled > 0
+end
+
+# Working sets of the C implementation of DAQP (from DAQP_jll) after 1,2,... iterations, obtained by limiting the number of
+# iterations. The constraints are l(θ) ≤ Ax ≤ u(θ) with lower bounds as constraints m+1:2m (if there are any)
+function daqp_c_path(H,f,A,u,l,AS0)
+    m = length(u)
+    sense = zeros(Cint,m)
+    for i in AS0
+        sense[mod1(i,m)] = i > m ? DAQP.ACTIVE+DAQP.LOWER : DAQP.ACTIVE
+    end
+    path = BitSet[]
+    for k in 1:100
+        d = DAQP.Model()
+        DAQP.settings(d,Dict(:iter_limit=>k))
+        DAQP.setup(d,copy(H),copy(f),copy(A),copy(u),copy(l),copy(sense))
+        exitflag,info = DAQP.solve(d)[3:4]
+        GC.@preserve d begin
+            work = unsafe_load(Ptr{DAQP.Workspace}(d.work))
+            WS = [unsafe_load(work.WS,i)+1 for i in 1:work.n_active]
+            islower = [unsafe_load(work.sense,i)&DAQP.LOWER != 0 for i in WS]
+        end
+        push!(path,BitSet(WS+m*islower))
+        exitflag == DAQP.ITERLIMIT || return path,exitflag,info.iterations
+    end
+    error("Too many iterations")
+end
+
+@testset "C implementation of DAQP" begin
+    remove_repeated(path) = [path[i] for i in eachindex(path) if i == 1 || path[i] != path[i-1]]
+    n,m,nth = 4,8,2
+    for double_sided in (false,true), warm in (false,true), δ in (0,1e-5)
+        n_compared, n_diff_iter, n_diff_path, n_infeasible = 0, 0, 0, 0
+        for seed in 1:4
+            Random.seed!(seed)
+            M = randn(n,n)
+            H,f,f_theta,A,b,W = M*M'+0.01*I,randn(n),randn(n,nth),randn(m,n),rand(m),randn(m,nth)
+            if δ > 0 # Almost parallel constraints
+                A[2,:], b[2], W[2,:] = A[1,:]+δ*randn(n), b[1]+δ*randn(), W[1,:]+δ*randn(nth)
+            end
+            mpQP = double_sided ?
+                ASCertain.MPQP(H,reshape(f,:,1),f_theta,zeros(0,0),[A;-A],reshape([b;b.+1],:,1),[W;-W],[m+1:2m;1:m]) :
+                ASCertain.MPQP(H,reshape(f,:,1),f_theta,zeros(0,0),A,reshape(b,:,1),W)
+            P_theta = (A=zeros(nth,0),b=zeros(0),ub=ones(nth),lb=-ones(nth))
+            AS0 = !warm ? Int[] : double_sided ? [1,m+4] : [1,4]
+            part = certify(mpQP,P_theta,AS0;opts=daqp_c_settings(mpQP;verbose=0,store_ASs=true))[1]
+            for _ in 1:100
+                θ = 2*rand(nth).-1
+                inds = ASCertain.pointlocation(θ,part)
+                length(inds) == 1 || continue # (in a gap between regions, due to eps_gap)
+                r = part[inds[1]]
+                l = double_sided ? -(b.+1)+W*θ : fill(-1e30,m)
+                path,exitflag,iter = daqp_c_path(H,f+f_theta*θ,A,b+W*θ,l,AS0)
+                path = remove_repeated(path)
+                path_cert = remove_repeated([BitSet(findall(c)) for c in eachcol(r.ASs)])
+                if exitflag == DAQP.INFEASIBLE # The final (singular) working set is not stored in ASs
+                    n_infeasible += 1
+                    length(path) == length(path_cert)+1 && pop!(path)
+                end
+                n_compared += 1
+                n_diff_iter += r.iter != iter
+                n_diff_path += path != path_cert
+            end
+        end
+        @test n_compared >= 390
+        @test n_diff_iter == 0
+        @test n_diff_path == 0
+    end
 end
 
 @testset "Witnesses" begin
