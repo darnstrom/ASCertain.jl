@@ -225,7 +225,10 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
 
             # Check if Θᵢ≂̸ ∅
             if((j_wit = find_feasible_point(ws,k,opts.use_witnesses)) > 0)
-                new_region = spawn_region(region,-i,Ath_tmp[:,1:k],bth_tmp[1:k],Float64[],prob;opts.sing_tol);
+                # Direction G⁻¹eᵢ => Lam is projected onto the reduced working set (preserves the order of the ratios α)
+                L = UnitLowerTriangular(region.L)
+                p̂ = L'\((L\Float64.(1:n_active .== i))./region.D)
+                new_region = spawn_region(region,-i,Ath_tmp[:,1:k],bth_tmp[1:k],p̂,prob;opts.sing_tol);
                 new_region.witness = witness_point(ws,j_wit,opts.use_witnesses)
                 push!(partition,new_region);
             end
