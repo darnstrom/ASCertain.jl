@@ -41,9 +41,10 @@ end
 
 ## updateLDLadd
 # This avoid some vcat/hcat that are currently done in DAQP.jl's version
-function updateLDLadd(L,D,b,bet;precision=Float64)
+# Pivots below sing_tol are set to zero, i.e., the working set is singular
+function updateLDLadd(L,D,b,bet;precision=Float64,sing_tol=1e-9)
     k = length(b);
-    Ln = Array{Float64}(undef,k+1,k+1);
+    Ln = zeros(Float64,k+1,k+1); # (entries for zero pivots are not set below)
     Dn = Array{Float64}(undef,k+1);
     Dn[1:end-1] .= D
     @inbounds begin
@@ -56,10 +57,10 @@ function updateLDLadd(L,D,b,bet;precision=Float64)
         ldiv!(UnitLowerTriangular(L),b)
         d = bet
         for i = 1:k
-            D[i]>1e-9 && (Ln[k+1,i] = b[i]/D[i]);
+            D[i]>sing_tol && (Ln[k+1,i] = b[i]/D[i]);
             d -= D[i]*Ln[k+1,i]^2
         end
-        (d<1e-9) && (d = 0)
+        (d<sing_tol) && (d = 0)
     end
     Dn[end] = d
     return Ln,Dn

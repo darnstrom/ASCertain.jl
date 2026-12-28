@@ -96,6 +96,9 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
                 # μᵢ(θ) < μⱼ(θ)
                 Ath_tmp[:,k+1] = μ[1:end-1,i]-μ[1:end-1,j];
                 bth_tmp[k+1] = -μ[end,i]+μ[end,j];
+                if istie(view(Ath_tmp,:,k+1), bth_tmp[k+1], max(norm(view(μ,:,i)),norm(view(μ,:,j))))
+                    j < i ? (k=-1; break) : continue
+                end
                 bth_tmp[k+1] += 2*opts.delta_mu  # Take into account round-off errors
             end
             # Normalize
@@ -104,7 +107,7 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
         end
         # Check if Θᵢ ≂̸ ∅
         if(k>=0 && (j_wit = find_feasible_point(ws,k,opts.use_witnesses)) > 0)
-            new_region=spawn_region(region,ind_cands[i],Ath_tmp[:,1:k],bth_tmp[1:k],Float64[],prob);
+            new_region=spawn_region(region,ind_cands[i],Ath_tmp[:,1:k],bth_tmp[1:k],Float64[],prob;opts.sing_tol);
             new_region.witness = witness_point(ws,j_wit,opts.use_witnesses)
             push!(partition,new_region);
         end
@@ -157,7 +160,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
     # TODO Singulariy only needs to be checked directly after addition...
     # TODO Pivoting...
     # Check singularity
-    singular_ind = findfirst(region.D.<1e-14)
+    singular_ind = findfirst(<(opts.sing_tol),region.D) # Same tolerance as for zero pivots in updateLDLadd
     singular = !isnothing(singular_ind);
 
     # Compute λᶜ (Constrained stationary point)
@@ -202,6 +205,10 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
                 # TODO ===== Make sure that H*_k H cancels in the dual case.. =======  
                 Ath_tmp[:,k+1] .= -region.Lam[end,j].*Δλ[1:end-1,i].+region.Lam[end,i].*Δλ[1:end-1,j];
                 bth_tmp[k+1] = region.Lam[end,j]*Δλ[end,i]-region.Lam[end,i]*Δλ[end,j];
+                if istie(view(Ath_tmp,:,k+1), bth_tmp[k+1],
+                         max(abs(region.Lam[end,j])*norm(view(Δλ,:,i)), abs(region.Lam[end,i])*norm(view(Δλ,:,j))))
+                    j < i ? (k=-1; break) : continue
+                end
                 # Normalize
                 k=normalize_halfplane!(Ath_tmp,bth_tmp,k+1;rhs_offset=opts.eps_gap)
                 (k==-1)&& break; # trivially infeasible
@@ -218,7 +225,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
 
             # Check if Θᵢ≂̸ ∅
             if((j_wit = find_feasible_point(ws,k,opts.use_witnesses)) > 0)
-                new_region = spawn_region(region,-i,Ath_tmp[:,1:k],bth_tmp[1:k],Float64[],prob);
+                new_region = spawn_region(region,-i,Ath_tmp[:,1:k],bth_tmp[1:k],Float64[],prob;opts.sing_tol);
                 new_region.witness = witness_point(ws,j_wit,opts.use_witnesses)
                 push!(partition,new_region);
             end
@@ -249,7 +256,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
                 region.Ath= zeros(prob.n_theta,0); 
                 region.bth= zeros(0); 
                 terminate(region,ws,opts,opts.storage_level);
-                println("Infeasible region found")
+                opts.verbose >= 2 && println("Infeasible region found")
                 return nothing 
             else
                 Ath_tmp = @view ws.Ath[:,(ws.m+1):(ws.m+length(feas_inds)-1)];
@@ -281,6 +288,10 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
                 # α_i(θ) < α_j(θ)
                 Ath_tmp[:,k+1] .= -p̂[i].*region.Lam[1:end-1,j].+p̂[j].*region.Lam[1:end-1,i];
                 bth_tmp[k+1] = p̂[i]*region.Lam[end,j]-p̂[j]*region.Lam[end,i];
+                if istie(view(Ath_tmp,:,k+1), bth_tmp[k+1],
+                         max(abs(p̂[i])*norm(view(region.Lam,:,j)), abs(p̂[j])*norm(view(region.Lam,:,i))))
+                    j < i ? (k=-1; break) : continue
+                end
                 # Normalize
                 k=normalize_halfplane!(Ath_tmp,bth_tmp,k+1;rhs_offset=opts.eps_gap)
                 (k==-1)&& break; # trivially infeasible
@@ -298,7 +309,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
 
             # Check if Θᵢ≂̸ ∅
             if((j_wit = find_feasible_point(ws,k,opts.use_witnesses)) > 0)
-                new_region = spawn_region(region,-i,Ath_tmp[:,1:k],bth_tmp[1:k],p̂,prob);
+                new_region = spawn_region(region,-i,Ath_tmp[:,1:k],bth_tmp[1:k],p̂,prob;opts.sing_tol);
                 new_region.witness = witness_point(ws,j_wit,opts.use_witnesses)
                 push!(partition,new_region);
             end
@@ -330,7 +341,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
     return nothing 
 end
 ## Spawn region
-function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vector{Float64}, p̂, prob::DualCertProblem)
+function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vector{Float64}, p̂, prob::DualCertProblem; sing_tol=1e-9)
     n_active = length(region.AS);
     new_region=Region(copy(region.IS), copy(region.AS),
                       Ath,bth, REMOVE,region.iter+1,
@@ -344,21 +355,21 @@ function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vecto
                       isempty(region.kappa) ? Dict{Symbol,Any}() : deepcopy(region.kappa),
                       zeros(0),region.box,region.box_m,copy(region.warm_WS));
     if(i>0) # add
-        region_add_constraint(i,region,new_region,prob)
+        region_add_constraint(i,region,new_region,prob;sing_tol)
     else # remove 
         region_remove_constraint(abs(i),region,new_region,prob,p̂)
     end
     # Update parent
     new_region.ASs[:, 1:end-1] = region.ASs;
-    new_region.ASs[:,end]=.~region.IS;
+    new_region.ASs[:,end].=.~region.IS;
     return new_region
 end
 ## Update AS & LDL for region
-function region_add_constraint(add_ind,src, dest, prob)
+function region_add_constraint(add_ind,src, dest, prob; sing_tol=1e-9)
     m = @view prob.M[:,add_ind];
     b = m'* @view prob.M[:,src.AS]
     bet = m'*m
-    dest.L,dest.D=updateLDLadd(src.L,src.D,b',bet);
+    dest.L,dest.D=updateLDLadd(src.L,src.D,b',bet;sing_tol);
     haskey(src.kappa, :flops) && flops_add_constraint(src,size(prob.M,1));
     push!(dest.AS,add_ind);
     dest.IS[add_ind] = false;
@@ -374,12 +385,21 @@ function region_remove_constraint(rm_ind,src, dest, prob, p̂)
     haskey(src.kappa, :flops) && flops_remove_constraint(rm_ind,src,n_active)
     dest.IS[src.AS[rm_ind]]=true;
     deleteat!(dest.AS,rm_ind);
-    if(!isempty(p̂))
-        for (k,j) in enumerate(filter(x->x!=rm_ind,1:n_active))
-            dest.Lam[:,k].= src.Lam[:,j].-(p̂[j]/p̂[rm_ind]).*src.Lam[:,rm_ind];
+    nr = size(src.Lam,1)
+    k = 0
+    for j in 1:n_active
+        j == rm_ind && continue
+        k += 1
+        if(!isempty(p̂))
+            c = p̂[j]/p̂[rm_ind]
+            for r in 1:nr
+                dest.Lam[r,k] = src.Lam[r,j]-c*src.Lam[r,rm_ind]
+            end
+        else
+            for r in 1:nr
+                dest.Lam[r,k] = src.Lam[r,j]
+            end
         end
-    else
-        dest.Lam.= src.Lam[:,1:end.!=rm_ind];
     end
     dest.reuse_ind=rm_ind-1;
 end

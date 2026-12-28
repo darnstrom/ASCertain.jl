@@ -11,7 +11,7 @@ function certify(prob::CertProblem,P_theta,AS::Vector{Int64},opts::CertSettings;
     # Pack initial region in the form A'θ ≤ b
     A = [Matrix{Float64}(I,nth,nth) Matrix{Float64}(-I,nth,nth) P_theta.A];
     b = [P_theta.ub;-P_theta.lb;P_theta.b];
-    R0 = Region(AS,A,b,prob);
+    R0 = Region(AS,A,b,prob;opts.sing_tol);
     opts.use_region_box && (R0.box = [Float64.(P_theta.lb) Float64.(P_theta.ub)])
     if(opts.compute_flops)
         R0.kappa[:flops]= [0,0,0,0];
@@ -430,6 +430,10 @@ function terminate(region::Region,ws::CertWorkspace,opts::CertSettings,storage_l
 
     push!(ws.F,region)
 end
+
+## Ties between candidates i and j (e.g., from identical constraints) give a zero half-plane in
+# the comparison i < j. They are resolved as in DAQP: the first candidate is chosen
+istie(a, b, scale; tol=1e-12) = norm(a) <= tol*scale && abs(b) <= tol*scale
 
 ## Normalize half-plane (if the norm is to small, reduce the counter k)
 function normalize_halfplane!(A,b,k; zero_tol = 1e-14, rhs_offset=0)

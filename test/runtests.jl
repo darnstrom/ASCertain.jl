@@ -108,6 +108,55 @@ function partition_signature(part)
     return leaves, maximum(r.iter for r in part)
 end
 
+@testset "Ties (duplicated constraints)" begin
+    # Identical constraints must not lead to overlapping regions
+    Random.seed!(1)
+    for _ in 1:5
+        mpQP,P_theta = ASCertain.generate_mpQP(3,4,2)
+        m = length(mpQP.b)
+        mpQP = ASCertain.MPQP(mpQP.H,mpQP.f,mpQP.f_theta,mpQP.H_theta,
+                              [mpQP.A;mpQP.A],[mpQP.b;mpQP.b],[mpQP.W;mpQP.W],zeros(Cint,0),zeros(Cint,2m))
+        for AS0 in (Int64[],[1,2])
+            part,_ = certify(mpQP,P_theta,copy(AS0);opts=CertSettings(verbose=0,storage_level=1))
+            ninds, diff_iters = Int[], Int[]
+            for _ in 1:500
+                θ = 2*rand(2).-1
+                inds = ASCertain.pointlocation(θ,part)
+                push!(ninds,length(inds))
+                isempty(inds) && continue
+                iter = DAQP.daqp_jl(QP(mpQP,θ),copy(AS0))[5]
+                push!(diff_iters,part[inds[1]].iter-iter)
+            end
+            @test all(ninds .== 1) # No holes or overlaps
+            @test all(diff_iters .== 0)
+        end
+    end
+end
+
+@testset "LDL with zero pivot" begin
+    L,D = ASCertain.updateLDLadd(ones(1,1),[0.0],[0.5],1.0)
+    @test L == [1 0; 0 1]
+    @test D == [0.0,1.0]
+    # Pivot of about 1e-10 is only zero if it is below sing_tol
+    l = sqrt(1-1e-10)
+    @test ASCertain.updateLDLadd(ones(1,1),[1.0],[l],1.0)[2][2] == 0
+    @test ASCertain.updateLDLadd(ones(1,1),[1.0],[l],1.0;sing_tol=3.7e-11)[2][2] ≈ 1e-10 rtol=1e-4
+end
+
+@testset "Singularity tolerance setting" begin
+    # Almost parallel constraints (pivot of 1e-10) in the initial working set and when adding a constraint
+    A = [1.0 0; 1 1e-5; 0 1]
+    mpQP = ASCertain.MPQP([1.0 0;0 1],zeros(2,1),[1.0 0;0 1],zeros(0,0),A,ones(3,1),zeros(3,2))
+    prob = ASCertain.setup_certproblem(mpQP)
+    Ath,bth = [Matrix(1.0I,2,2) Matrix(-1.0I,2,2)],ones(4)
+    for (sing_tol,singular) in ((1e-9,true),(3.7e-11,false))
+        R0 = Region([1,2],Ath,bth,prob;sing_tol)
+        @test (R0.D[2] == 0) == singular
+        R1 = ASCertain.spawn_region(Region([1],Ath,bth,prob;sing_tol),2,Ath,bth,Float64[],prob;sing_tol)
+        @test (R1.D[2] == 0) == singular
+    end
+end
+
 @testset "Witnesses" begin
     # Avoiding LPs with witness points/box bounds should not change the partition
     mpQP_w,P_theta_w = ASCertain.generate_mpQP(5,8,2)
