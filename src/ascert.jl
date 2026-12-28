@@ -431,6 +431,10 @@ function terminate(region::Region,ws::CertWorkspace,opts::CertSettings,storage_l
     push!(ws.F,region)
 end
 
+## Ties between candidates i and j (e.g., from identical constraints) give a zero half-plane in
+# the comparison i < j. They are resolved as in DAQP: the first candidate is chosen
+istie(a, b, scale; tol=1e-12) = norm(a) <= tol*scale && abs(b) <= tol*scale
+
 ## Normalize half-plane (if the norm is to small, reduce the counter k)
 function normalize_halfplane!(A,b,k; zero_tol = 1e-14, rhs_offset=0)
     ak = view(A, :, k)

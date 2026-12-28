@@ -108,6 +108,37 @@ function partition_signature(part)
     return leaves, maximum(r.iter for r in part)
 end
 
+@testset "Ties (duplicated constraints)" begin
+    # Identical constraints must not lead to overlapping regions
+    Random.seed!(1)
+    for _ in 1:5
+        mpQP,P_theta = ASCertain.generate_mpQP(3,4,2)
+        m = length(mpQP.b)
+        mpQP = ASCertain.MPQP(mpQP.H,mpQP.f,mpQP.f_theta,mpQP.H_theta,
+                              [mpQP.A;mpQP.A],[mpQP.b;mpQP.b],[mpQP.W;mpQP.W],zeros(Cint,0),zeros(Cint,2m))
+        for AS0 in (Int64[],[1,2])
+            part,_ = certify(mpQP,P_theta,copy(AS0);opts=CertSettings(verbose=0,storage_level=1))
+            ninds, diff_iters = Int[], Int[]
+            for _ in 1:500
+                θ = 2*rand(2).-1
+                inds = ASCertain.pointlocation(θ,part)
+                push!(ninds,length(inds))
+                isempty(inds) && continue
+                iter = DAQP.daqp_jl(QP(mpQP,θ),copy(AS0))[5]
+                push!(diff_iters,part[inds[1]].iter-iter)
+            end
+            @test all(ninds .== 1) # No holes or overlaps
+            @test all(diff_iters .== 0)
+        end
+    end
+end
+
+@testset "LDL with zero pivot" begin
+    L,D = ASCertain.updateLDLadd(ones(1,1),[0.0],[0.5],1.0)
+    @test L == [1 0; 0 1]
+    @test D == [0.0,1.0]
+end
+
 @testset "Witnesses" begin
     # Avoiding LPs with witness points/box bounds should not change the partition
     mpQP_w,P_theta_w = ASCertain.generate_mpQP(5,8,2)

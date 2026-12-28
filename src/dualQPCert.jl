@@ -96,6 +96,9 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
                 # μᵢ(θ) < μⱼ(θ)
                 Ath_tmp[:,k+1] = μ[1:end-1,i]-μ[1:end-1,j];
                 bth_tmp[k+1] = -μ[end,i]+μ[end,j];
+                if istie(view(Ath_tmp,:,k+1), bth_tmp[k+1], max(norm(view(μ,:,i)),norm(view(μ,:,j))))
+                    j < i ? (k=-1; break) : continue
+                end
                 bth_tmp[k+1] += 2*opts.delta_mu  # Take into account round-off errors
             end
             # Normalize
@@ -157,7 +160,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
     # TODO Singulariy only needs to be checked directly after addition...
     # TODO Pivoting...
     # Check singularity
-    singular_ind = findfirst(region.D.<1e-14)
+    singular_ind = findfirst(<(SING_TOL[]),region.D) # Same tolerance as for zero pivots in updateLDLadd
     singular = !isnothing(singular_ind);
 
     # Compute λᶜ (Constrained stationary point)
@@ -202,6 +205,10 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
                 # TODO ===== Make sure that H*_k H cancels in the dual case.. =======  
                 Ath_tmp[:,k+1] .= -region.Lam[end,j].*Δλ[1:end-1,i].+region.Lam[end,i].*Δλ[1:end-1,j];
                 bth_tmp[k+1] = region.Lam[end,j]*Δλ[end,i]-region.Lam[end,i]*Δλ[end,j];
+                if istie(view(Ath_tmp,:,k+1), bth_tmp[k+1],
+                         max(abs(region.Lam[end,j])*norm(view(Δλ,:,i)), abs(region.Lam[end,i])*norm(view(Δλ,:,j))))
+                    j < i ? (k=-1; break) : continue
+                end
                 # Normalize
                 k=normalize_halfplane!(Ath_tmp,bth_tmp,k+1;rhs_offset=opts.eps_gap)
                 (k==-1)&& break; # trivially infeasible
@@ -249,7 +256,7 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
                 region.Ath= zeros(prob.n_theta,0); 
                 region.bth= zeros(0); 
                 terminate(region,ws,opts,opts.storage_level);
-                println("Infeasible region found")
+                opts.verbose >= 2 && println("Infeasible region found")
                 return nothing 
             else
                 Ath_tmp = @view ws.Ath[:,(ws.m+1):(ws.m+length(feas_inds)-1)];
@@ -281,6 +288,10 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
                 # α_i(θ) < α_j(θ)
                 Ath_tmp[:,k+1] .= -p̂[i].*region.Lam[1:end-1,j].+p̂[j].*region.Lam[1:end-1,i];
                 bth_tmp[k+1] = p̂[i]*region.Lam[end,j]-p̂[j]*region.Lam[end,i];
+                if istie(view(Ath_tmp,:,k+1), bth_tmp[k+1],
+                         max(abs(p̂[i])*norm(view(region.Lam,:,j)), abs(p̂[j])*norm(view(region.Lam,:,i))))
+                    j < i ? (k=-1; break) : continue
+                end
                 # Normalize
                 k=normalize_halfplane!(Ath_tmp,bth_tmp,k+1;rhs_offset=opts.eps_gap)
                 (k==-1)&& break; # trivially infeasible
@@ -350,7 +361,7 @@ function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vecto
     end
     # Update parent
     new_region.ASs[:, 1:end-1] = region.ASs;
-    new_region.ASs[:,end]=.~region.IS;
+    new_region.ASs[:,end].=.~region.IS;
     return new_region
 end
 ## Update AS & LDL for region
@@ -374,12 +385,21 @@ function region_remove_constraint(rm_ind,src, dest, prob, p̂)
     haskey(src.kappa, :flops) && flops_remove_constraint(rm_ind,src,n_active)
     dest.IS[src.AS[rm_ind]]=true;
     deleteat!(dest.AS,rm_ind);
-    if(!isempty(p̂))
-        for (k,j) in enumerate(filter(x->x!=rm_ind,1:n_active))
-            dest.Lam[:,k].= src.Lam[:,j].-(p̂[j]/p̂[rm_ind]).*src.Lam[:,rm_ind];
+    nr = size(src.Lam,1)
+    k = 0
+    for j in 1:n_active
+        j == rm_ind && continue
+        k += 1
+        if(!isempty(p̂))
+            c = p̂[j]/p̂[rm_ind]
+            for r in 1:nr
+                dest.Lam[r,k] = src.Lam[r,j]-c*src.Lam[r,rm_ind]
+            end
+        else
+            for r in 1:nr
+                dest.Lam[r,k] = src.Lam[r,j]
+            end
         end
-    else
-        dest.Lam.= src.Lam[:,1:end.!=rm_ind];
     end
     dest.reuse_ind=rm_ind-1;
 end
