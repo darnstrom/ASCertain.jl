@@ -555,6 +555,18 @@ end
     ASCertain.explicit_solution(part[1],dprob)
 end
 
+@testset "Threaded certify" begin
+    Random.seed!(8)
+    mpQP,P_theta = ASCertain.generate_mpQP(5,5,4)
+    o = CertSettings(verbose=0,store_ASs=true)
+    part,iter_max,N_fin,ASs = certify(mpQP,P_theta;opts=o)
+    part_t,iter_max_t,N_fin_t,ASs_t = certify(mpQP,P_theta;opts=o,threads=4)
+    @test (iter_max_t,N_fin_t,size(ASs_t)) == (iter_max,N_fin,size(ASs))
+    @test partition_signature(part_t) == partition_signature(part)
+    push!(o.pop_callbacks,(r,p,w,o) -> false)
+    @test_throws ErrorException certify(mpQP,P_theta;opts=o,threads=4)
+end
+
 @testset "Distributed certify" begin
     new_workers = addprocs(2; exeflags="--project=$(Base.active_project())")
     try

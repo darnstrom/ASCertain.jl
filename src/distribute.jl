@@ -3,13 +3,13 @@ function _normalize_worker_ids(workers::Vector{Int})
 end
 
 function validate_distributed_settings(opts::CertSettings)
-    isempty(opts.rm_callbacks) || error("Distributed certification requires empty rm_callbacks.")
-    isempty(opts.add_callbacks) || error("Distributed certification requires empty add_callbacks.")
-    isempty(opts.termination_callbacks) || error("Distributed certification requires empty termination_callbacks.")
-    isempty(opts.pop_callbacks) || error("Distributed certification requires empty pop_callbacks.")
-    isempty(opts.conditioned_callbacks) || error("Distributed certification requires empty conditioned_callbacks.")
-    opts.overflow_handle === ASCertain.default_overflow_handle || error("Distributed certification requires the default overflow handler.")
-    opts.output_limit == CertSettings().output_limit || error("Distributed certification requires the default output_limit.")
+    isempty(opts.rm_callbacks) || error("Parallel certification requires empty rm_callbacks.")
+    isempty(opts.add_callbacks) || error("Parallel certification requires empty add_callbacks.")
+    isempty(opts.termination_callbacks) || error("Parallel certification requires empty termination_callbacks.")
+    isempty(opts.pop_callbacks) || error("Parallel certification requires empty pop_callbacks.")
+    isempty(opts.conditioned_callbacks) || error("Parallel certification requires empty conditioned_callbacks.")
+    opts.overflow_handle === ASCertain.default_overflow_handle || error("Parallel certification requires the default overflow handler.")
+    opts.output_limit == CertSettings().output_limit || error("Parallel certification requires the default output_limit.")
 end
 
 # Breath first search to generate a initial partition to distribute
@@ -144,4 +144,43 @@ function distributed_certify(R0::Region, prob::CertProblem, P_theta, opts::CertS
     ASs, ASs_state = rebuild_stored_ASs(part,prob,opts)
     print_final_information(iter_max,lp_count,N_fin,size(ASs,2),opts)
     return part, iter_max, N_fin, ASs, Dict{Any,Any}(:ts=>ts), ASs_state
+end
+
+# Certify with several tasks (each with its own workspace) in the same process
+function threaded_certify(R0::Region, prob::CertProblem, P_theta, opts::CertSettings, threads::Int)
+    pending, part, iter_max, N_fin, lp_count = seed_regions(R0,prob,P_theta,opts,opts.distributed_region_factor*threads)
+    sort!(pending; by=distributed_region_priority)
+    task_opts = deepcopy(opts)
+    task_opts.verbose = 0
+    task_opts.store_ASs = false
+    next = Threads.Atomic{Int}(1)
+    tasks = map(1:threads) do _
+        Threads.@spawn begin
+            ws = setup_workspace(P_theta,opts.max_constraints)
+            settings(ws.DAQP_workspace,opts.daqp_settings)
+            F, task_iter_max, task_N_fin, task_lp_count = Region[], 0, 0, 0
+            try
+                while((i = Threads.atomic_add!(next,1)) <= length(pending))
+                    reset_workspace(ws)
+                    certify(pending[i],prob,ws,task_opts)
+                    append!(F,ws.F)
+                    task_iter_max = max(task_iter_max,ws.iter_max)
+                    task_N_fin += ws.N_fin
+                    task_lp_count += ws.lp_count
+                end
+            finally
+                DAQP.free_c_workspace(ws.DAQP_workspace)
+            end
+            F, task_iter_max, task_N_fin, task_lp_count
+        end
+    end
+    for (F,task_iter_max,task_N_fin,task_lp_count) in fetch.(tasks)
+        append!(part,F)
+        iter_max = max(iter_max,task_iter_max)
+        N_fin += task_N_fin
+        lp_count += task_lp_count
+    end
+    ASs, ASs_state = rebuild_stored_ASs(part,prob,opts)
+    print_final_information(iter_max,lp_count,N_fin,size(ASs,2),opts)
+    return part, iter_max, N_fin, ASs, Dict{Any,Any}(), ASs_state
 end

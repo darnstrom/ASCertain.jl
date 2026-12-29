@@ -1,12 +1,12 @@
 ## ASCertification main
-function certify(mpQP,P_theta,AS::Vector{Int64}=Int64[];opts::CertSettings=CertSettings(),normalize=true, ws=nothing, workers::Vector{Int}=Int[])
+function certify(mpQP,P_theta,AS::Vector{Int64}=Int64[];opts::CertSettings=CertSettings(),normalize=true, ws=nothing, workers::Vector{Int}=Int[], threads::Int=1)
     mpQP = singlesided(mpQP)
     prob = setup_certproblem(mpQP;normalize);
     prob,P_theta,mpQP = ASCertain.normalize(prob,deepcopy(P_theta),deepcopy(mpQP));
-    return certify(prob,P_theta,copy(AS),opts;ws,workers)
+    return certify(prob,P_theta,copy(AS),opts;ws,workers,threads)
 end
 
-function certify(prob::CertProblem,P_theta,AS::Vector{Int64},opts::CertSettings;ws = nothing, workers::Vector{Int}=Int[])
+function certify(prob::CertProblem,P_theta,AS::Vector{Int64},opts::CertSettings;ws = nothing, workers::Vector{Int}=Int[], threads::Int=1)
     nth = length(P_theta.ub);
 
     # Pack initial region in the form A'θ ≤ b
@@ -23,6 +23,11 @@ function certify(prob::CertProblem,P_theta,AS::Vector{Int64},opts::CertSettings;
         isnothing(ws) || error("Distributed certification does not support a preallocated workspace.")
         validate_distributed_settings(opts)
         return distributed_certify(R0,prob,P_theta,opts,worker_ids)
+    end
+    if(threads > 1)
+        isnothing(ws) || error("Threaded certification does not support a preallocated workspace.")
+        validate_distributed_settings(opts)
+        return threaded_certify(R0,prob,P_theta,opts,threads)
     end
 
     owns_workspace = isnothing(ws);
