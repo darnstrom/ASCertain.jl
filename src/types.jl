@@ -16,6 +16,21 @@ mutable struct MPQP
          A,b,W,bounds_table=Int64[],senses=Cint[]) =new(H,f,f_theta,H_theta,A,b,W,bounds_table,senses)
 end
 
+# The LDP that is formed in the C code of DAQP: min ‖u‖ s.t. dₗ ≤ M u ≤ dᵤ, where the first ms rows are the simple bounds.
+# (The rows of the certification problem are sgn[i]*M[id[i],:], since they only have upper bounds)
+struct CLDP
+    ms::Int64
+    M::Matrix{Float64} # The general constraints (n x (m-ms), i.e., the rows are stored consecutively, as in DAQP)
+    Rinv::Vector{Float64} # Rows for the simple bounds (packed upper triangular, empty if the rows are unit vectors)
+    scaling::Vector{Float64}
+    id::Vector{Int64}
+    sgn::Vector{Int64}
+    # The multiplier of the last constraint increases in a step for a singular working set, except for rows with reversed = true
+    # (constraints that are fixed in branch and bound do not have a sign)
+    reversed::BitVector
+end
+CLDP(ms,M,Rinv,scaling,id,sgn) = CLDP(ms,M,Rinv,scaling,id,sgn,falses(length(id)))
+
 abstract type CertProblem{T<:Real} end
 abstract type AbstractRegion end
 # DualCertProblem
@@ -30,7 +45,10 @@ struct DualCertProblem{T} <: CertProblem{T}
     R::Cholesky
     V::Matrix{T}
     mVV::Matrix{T}
+    c_ldp::Union{Nothing,CLDP}
 end
+DualCertProblem(MM,M,d,n_theta,n,bounds_table,senses,R,V,mVV) =
+    DualCertProblem(MM,M,d,n_theta,n,bounds_table,senses,R,V,mVV,nothing)
 
 # DualLPCertProblem
 struct DualLPCertProblem{T} <: CertProblem{T}
@@ -43,7 +61,52 @@ struct DualLPCertProblem{T} <: CertProblem{T}
     senses::Vector{Cint}
 end
 
-function setup_certproblem(mpQP;normalize=true)
+"""
+    singlesided(mpQP)
+
+Rewrite `mpQP` to the form `A x ≤ b + W θ`, where all constraints are rows in `A`.
+
+If `mpQP` has the fields `bu` and `bl`, the constraints are `bl + W θ ≤ [x[1:ms]; A x] ≤ bu + W θ`, where the first
+`ms = length(bu)-size(A,1)` constraints are simple bounds (as in DAQP). Constraint `i` of `m` is then given by row `i` (upper)
+and row `m+i` (lower). Infinite bounds are ignored, and constraints with `bu = bl` are equality constraints.
+
+Otherwise, `mpQP` already has the form `A x ≤ b + W θ`, but `b` can also start with upper bounds on `x[1:ms]`.
+"""
+function singlesided(mpQP)
+    two_sided = hasproperty(mpQP,:bu)
+    m = two_sided ? length(mpQP.bu) : length(mpQP.b)
+    ms = m-size(mpQP.A,1)
+    (two_sided || ms > 0) || return mpQP
+    n = size(mpQP.f,1)
+    0 <= ms <= n || error("The number of bounds does not match the number of constraints")
+    A = [Matrix{Float64}(I,ms,n); mpQP.A]
+    W = hasproperty(mpQP,:W) ? mpQP.W : mpQP.B
+    f_theta = hasproperty(mpQP,:f_theta) ? mpQP.f_theta : mpQP.F
+    H_theta = hasproperty(mpQP,:H_theta) ? mpQP.H_theta : zeros(0,0)
+    senses = hasproperty(mpQP,:senses) && !isempty(mpQP.senses) ? Vector{Cint}(mpQP.senses) : zeros(Cint,m)
+    if(!two_sided)
+        bounds_table = hasproperty(mpQP,:bounds_table) ? mpQP.bounds_table : Int64[]
+        return MPQP(mpQP.H,reshape(mpQP.f,:,1),f_theta,H_theta,A,reshape(mpQP.b,:,1),W,bounds_table,senses)
+    end
+    bu,bl = vec(mpQP.bu),vec(mpQP.bl)
+    any(bu .< bl) && error("Upper bounds are smaller than lower bounds")
+    senses[bu .- bl .< 1e-11] .|= EQUALITY # (zero_tol in DAQP)
+    senses = [senses;[s&EQUALITY == EQUALITY ? Cint(DAQP.IMMUTABLE) : s for s in senses]] # (one row for each equality constraint)
+    # Constraints that are immutable but not active are ignored, as in DAQP
+    senses[[bu;-bl] .>= 1e20] .= DAQP.IMMUTABLE
+    return MPQP(mpQP.H,reshape(mpQP.f,:,1),f_theta,H_theta,[A;-A],reshape([bu;-bl],:,1),[W;-W],[m+1:2m;1:m],senses)
+end
+
+const EQUALITY = Cint(DAQP.ACTIVE | DAQP.IMMUTABLE)
+# Rows that are active equality constraints (only one of the rows if both the upper and lower bound are given)
+equality_rows(prob) = [i for i in eachindex(prob.senses) if prob.senses[i]&EQUALITY == EQUALITY &&
+                       (prob.bounds_table[i] >= i || prob.senses[prob.bounds_table[i]]&EQUALITY != EQUALITY)]
+
+# If c_ldp = true, the matrices of the LDP are formed with the C code in DAQP (such that also the rounding errors are the same).
+# An LDP from setup_c_ldp can also be given
+function setup_certproblem(mpQP;normalize=true,c_ldp=false)
+    ldp = c_ldp isa CLDP ? c_ldp : c_ldp && normalize ? setup_c_ldp(mpQP) : nothing
+    mpQP = singlesided(mpQP)
     isQP = hasproperty(mpQP,:H) && !isempty(mpQP.H) && norm(mpQP.H) > 1e-14
 
     if hasproperty(mpQP,:f_theta)
@@ -79,6 +142,15 @@ function setup_certproblem(mpQP;normalize=true)
             M[i,:]./=norm_factor
             d[:,i]./=norm_factor
         end
+        if(!isnothing(ldp))
+            M_c = expand_rows(ldp,size(M,2))
+            if(size(M_c) == size(M) && norm(M_c-M,Inf) < 1e-6)
+                M = M_c
+                d = [W mpQP.b]'.*ldp.scaling[ldp.id]' + (M*V)'
+            else # (e.g., since DAQP regularizes the Hessian)
+                ldp = nothing
+            end
+        end
     end
     nth= size(d,1)-1
     if(!hasfield(typeof(mpQP),:bounds_table) || isempty(mpQP.bounds_table))
@@ -94,8 +166,9 @@ function setup_certproblem(mpQP;normalize=true)
     end
     if(isQP)
         return DualCertProblem(M*M', M'[:,:], d, nth, length(mpQP.f), bounds_table, senses,
-                               R, V, -V'*V)
+                               R, V, -V'*V, ldp)
     else
+        any(s&EQUALITY == EQUALITY for s in senses) && error("Equality constraints are not supported for LPs")
         return DualLPCertProblem(mpQP.f[:], M, d, nth, length(mpQP.f), bounds_table, senses)
     end
 end
@@ -153,9 +226,10 @@ Base.@kwdef mutable struct CertSettings
     eps_dual::Float64 = 0
     eps_zero::Float64 = 1e-10
     sing_tol::Float64 = 1e-9 # Pivots below this are zero, i.e., the working set is singular (daqp_jl: 1e-9, DAQP in C: 3.7e-11)
-    c_factorization::Bool = false # Update the factorization of the working set with the C code in DAQP (which might reorder the working set)
-    # DAQP in C refactorizes the working set at the optimum (which takes an iteration) if a pivot is below this and there are
-    # more than two active constraints (C: 1e-9, but never in branch and bound. 0: never)
+    # Form the LDP and update the factorization of the working set with the C code in DAQP (which might reorder the working set)
+    c_factorization::Bool = false
+    # DAQP in C refactorizes the working set at the optimum if a pivot is below this and there are more than two active
+    # constraints. This takes at least one iteration (C: 1e-9, but never in branch and bound. 0: never)
     refactor_tol::Float64 = 0
     eps_gap::Float64  = 1e-6
     eps_cheby::Float64  = 1e-14
@@ -197,6 +271,7 @@ instead correspond to the Julia implementation `daqp_jl`, which has other tolera
 with the normalization of the constraints. Other settings in `CertSettings` can be given as keyword arguments.
 """
 function daqp_c_settings(mpQP; primal_tol=1e-6, kwargs...)
+    mpQP = singlesided(mpQP)
     R = cholesky((mpQP.H+mpQP.H')/2)
     primal_tols = [primal_tol/norm(m) for m in eachrow(mpQP.A/R.U)]
     return CertSettings(;eps_primal=primal_tol, primal_tols, eps_dual=1e-12, eps_zero=1e-11, sing_tol=3.7e-11,
@@ -206,7 +281,7 @@ end
 # Workspace for updating the factorization of the working set with the C code in DAQP (see cfactorization.jl)
 struct CFactorization
     work::Vector{DAQPBase.Workspace}
-    M::Matrix{Float64} # (n x m, i.e., the rows are stored consecutively, as in DAQP)
+    ldp::CLDP
     sense::Vector{Cint}
     L::Vector{Float64} # Packed rows, including the unit diagonal
     D::Vector{Float64}
@@ -214,6 +289,7 @@ struct CFactorization
     WS::Vector{Cint}
     scratch::Matrix{Float64} # lam_star, xldl, zldl, u
     settings::Vector{DAQP.DAQPSettings}
+    bnb::Vector{Cint} # DAQPBnB in C (empty if branch and bound is not used, see set_n_clean!)
 end
 
 mutable struct CertWorkspace
@@ -258,5 +334,6 @@ struct QP
 end
 
 function QP(mpQP, theta::Vector{Float64})
+    mpQP = singlesided(mpQP)
     return QP(mpQP.H,mpQP.f[:,1]+mpQP.f_theta*theta,mpQP.A,mpQP.b[:,1]+mpQP.W*theta,mpQP.senses) # TODO, refine f and b as vectors in LMPC...
 end

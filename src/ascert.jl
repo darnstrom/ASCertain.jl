@@ -1,6 +1,7 @@
 ## ASCertification main
 function certify(mpQP,P_theta,AS::Vector{Int64}=Int64[];opts::CertSettings=CertSettings(),normalize=true, ws=nothing, workers::Vector{Int}=Int[])
-    prob = setup_certproblem(mpQP;normalize);
+    prob = setup_certproblem(mpQP;normalize,c_ldp=opts.c_factorization);
+    mpQP = singlesided(mpQP)
     prob,P_theta,mpQP = ASCertain.normalize(prob,deepcopy(P_theta),deepcopy(mpQP));
     return certify(prob,P_theta,copy(AS),opts;ws,workers)
 end
@@ -403,9 +404,6 @@ function extract_regions(region::Region, ws::CertWorkspace;minrep_regions=false)
 end
 ## Terminate a region
 function terminate(region::Region,ws::CertWorkspace,opts::CertSettings,storage_level::Int8)
-    # Refactorization in DAQP
-    region.state == OPTIMAL && length(region.D) > 2 && minimum(region.D) < opts.refactor_tol && (region.iter += 1)
-
     # Run termination_callbacks
     for callback in opts.termination_callbacks
         callback(region,ws);
