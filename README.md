@@ -31,6 +31,14 @@ AS = Int64[]
 @time (part,iter_max) = certify(mpQP,P_theta,AS;opts);
 ```
 
+## Parallel certification
+
+With Julia started with several threads (`julia -t 8`), the certification can use them with
+```julia
+(part, iter_max) = certify(mpQP, P_theta, AS; opts, threads=Threads.nthreads())
+```
+The regions are the same as without threads, but their order differs. Callbacks are not supported.
+
 ## Distributed certification
 
 `certify` can also distribute independent certification subtrees over Julia workers:
