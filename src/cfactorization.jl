@@ -89,26 +89,33 @@ end
 
 c_factorization(ws,prob::CertProblem,opts) = nothing # (LPs)
 
-# Initial region. Constraints in AS are activated in order until one is linearly dependent on the previous ones, which
-# is dropped together with the remaining ones (as in DAQP, where equality constraints are also activated first)
+# Initial region. Equality constraints are activated first, followed by the constraints in AS until one is linearly
+# dependent on the previous ones, which is dropped together with the remaining ones (as in DAQP)
 function initial_region(AS::Vector{Int64},A,b,prob::DualCertProblem,opts)
-    if opts.c_factorization
-        f = CFactorization(prob,opts.sing_tol)
-        order = sort(AS,by=i->(prob.senses[i]&DAQP.IMMUTABLE == 0, min(i,prob.bounds_table[i])))
-        AS, L, D = Int64[], zeros(0,0), zeros(0)
-        for i in order
-            ASi, Li, Di = c_add(f,AS,L,D,i)
-            Di[end] < opts.sing_tol && break
-            AS, L, D = ASi, Li, Di
+    is_equality(i) = prob.senses[i]&EQUALITY == EQUALITY
+    # (if both bounds are marked as equality constraints, only the first is activated)
+    eqs = [i for (i,j) in enumerate(prob.bounds_table) if is_equality(i) && !(j < i && is_equality(j))]
+    AS = filter(!is_equality,AS)
+    f = opts.c_factorization ? CFactorization(prob,opts.sing_tol) : nothing
+    isnothing(f) || sort!(AS,by=i->min(i,prob.bounds_table[i])) # (DAQP in C activates the constraints in order)
+
+    region = Region(Int64[],A,b,prob)
+    for i in [eqs;AS]
+        WS,L,D = if isnothing(f)
+            WSi = [region.AS;i]
+            r = Region(WSi,A,b,prob;opts.sing_tol)
+            WSi,r.L,r.D
+        else
+            c_add(f,region.AS,region.L,region.D,i)
         end
-        region = Region(Int64[],A,b,prob)
-        region.AS, region.L, region.D = AS, L, D
-        region.IS[AS] .= false
-        region.Lam = [zeros(size(A,1),length(AS)); ones(1,length(AS))]
-        return region
+        if(D[end] < opts.sing_tol)
+            is_equality(i) && error("Equality constraint $i is linearly dependent on the other equality constraints")
+            break
+        end
+        region.AS,region.L,region.D = WS,L,D
     end
-    region = Region(AS,A,b,prob;opts.sing_tol)
-    k = findfirst(<(opts.sing_tol),region.D)
-    return isnothing(k) ? region : Region(AS[1:k-1],A,b,prob;opts.sing_tol)
+    region.IS[region.AS] .= false
+    region.Lam = [zeros(size(A,1),length(region.AS)); ones(1,length(region.AS))]
+    return region
 end
 initial_region(AS,A,b,prob::CertProblem,opts) = Region(AS,A,b,prob;opts.sing_tol)

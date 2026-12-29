@@ -1,5 +1,6 @@
 ## ASCertification main
 function certify(mpQP,P_theta,AS::Vector{Int64}=Int64[];opts::CertSettings=CertSettings(),normalize=true, ws=nothing, workers::Vector{Int}=Int[])
+    mpQP = singlesided(mpQP)
     prob = setup_certproblem(mpQP;normalize);
     prob,P_theta,mpQP = ASCertain.normalize(prob,deepcopy(P_theta),deepcopy(mpQP));
     return certify(prob,P_theta,copy(AS),opts;ws,workers)

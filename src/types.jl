@@ -43,7 +43,24 @@ struct DualLPCertProblem{T} <: CertProblem{T}
     senses::Vector{Cint}
 end
 
+const EQUALITY = Cint(DAQP.ACTIVE | DAQP.IMMUTABLE)
+
+# Rewrite bl + W θ ≤ [x[1:ms]; A x] ≤ bu + W θ, where ms = length(bu)-size(A,1), to the form A x ≤ b + W θ.
+# Row i is the upper bound of constraint i, and row length(bu)+i is its lower bound
+function singlesided(mpQP)
+    hasproperty(mpQP,:bu) || return mpQP
+    bu,bl,W = vec(mpQP.bu),vec(mpQP.bl),mpQP.W
+    m,n = length(bu),size(mpQP.A,2)
+    A = [Matrix{Float64}(I,m-size(mpQP.A,1),n); mpQP.A]
+    senses = hasproperty(mpQP,:senses) && !isempty(mpQP.senses) ? Vector{Cint}(mpQP.senses) : zeros(Cint,m)
+    senses[bu .== bl] .|= EQUALITY
+    senses = [senses;senses]
+    senses[[bu;-bl] .>= 1e20] .= DAQP.IMMUTABLE # Ignored
+    return MPQP(mpQP.H,mpQP.f[:,:],mpQP.f_theta,zeros(0,0),[A;-A],[bu;-bl][:,:],[W;-W],[m+1:2m;1:m],senses)
+end
+
 function setup_certproblem(mpQP;normalize=true)
+    mpQP = singlesided(mpQP)
     isQP = hasproperty(mpQP,:H) && !isempty(mpQP.H) && norm(mpQP.H) > 1e-14
 
     if hasproperty(mpQP,:f_theta)
@@ -96,6 +113,7 @@ function setup_certproblem(mpQP;normalize=true)
         return DualCertProblem(M*M', M'[:,:], d, nth, length(mpQP.f), bounds_table, senses,
                                R, V, -V'*V)
     else
+        any(senses .& EQUALITY .== EQUALITY) && error("Equality constraints are not supported for LPs")
         return DualLPCertProblem(mpQP.f[:], M, d, nth, length(mpQP.f), bounds_table, senses)
     end
 end
@@ -197,6 +215,7 @@ instead correspond to the Julia implementation `daqp_jl`, which has other tolera
 with the normalization of the constraints. Other settings in `CertSettings` can be given as keyword arguments.
 """
 function daqp_c_settings(mpQP; primal_tol=1e-6, kwargs...)
+    mpQP = singlesided(mpQP)
     R = cholesky((mpQP.H+mpQP.H')/2)
     primal_tols = [primal_tol/norm(m) for m in eachrow(mpQP.A/R.U)]
     return CertSettings(;eps_primal=primal_tol, primal_tols, eps_dual=1e-12, eps_zero=1e-11, sing_tol=3.7e-11,
@@ -258,5 +277,6 @@ struct QP
 end
 
 function QP(mpQP, theta::Vector{Float64})
+    mpQP = singlesided(mpQP)
     return QP(mpQP.H,mpQP.f[:,1]+mpQP.f_theta*theta,mpQP.A,mpQP.b[:,1]+mpQP.W*theta,mpQP.senses) # TODO, refine f and b as vectors in LMPC...
 end

@@ -52,6 +52,14 @@ Current limitations of the distributed mode:
 2. It does not support callbacks (`rm_callbacks`, `add_callbacks`, `termination_callbacks`, `pop_callbacks`, `conditioned_callbacks`).
 3. Workers should be started with the same project environment, which is typically what you want on an HPC cluster as well.
 
+## Simple bounds and equality constraints
+Problems can also be given as in DAQP, i.e., with the constraints `bl + W θ ≤ [x[1:ms]; A x] ≤ bu + W θ`, where the first `ms = length(bu)-size(A,1)` constraints are simple bounds. Constraint `i` is an equality constraint if `senses[i] = 5` (or `bu[i] = bl[i]`):
+```julia
+mpQP = (H=H, f=f, f_theta=f_theta, A=A, bu=bu, bl=bl, W=W, senses=senses)
+(part,iter_max) = certify(mpQP,P_theta,AS;opts);
+```
+In working sets, `i` is the upper bound and `i+length(bu)` the lower bound of constraint `i`. Equality constraints are always active, and do not need to be in `AS`.
+
 ## Certifying the C implementation of DAQP
 The default settings correspond to the Julia implementation `daqp_jl` in DAQPBase. The C implementation has other tolerances, which can matter, for example, if some constraints are almost parallel. Use `daqp_c_settings` to certify it:
 ```julia

@@ -324,6 +324,56 @@ end
     @test n_reordered > 0
 end
 
+@testset "Simple bounds and equality constraints" begin
+    n,ms,mg,nth = 5,3,6,2
+    m = ms+mg
+    P_theta = (A=zeros(nth,0),b=zeros(0),ub=ones(nth),lb=-ones(nth))
+    for seed in 1:8
+        Random.seed!(seed)
+        M = randn(n,n)
+        H,f,f_theta,A = M*M'+0.01*I,randn(n),3*randn(n,nth),randn(mg,n)
+        bu,bl,W,senses = rand(m),-rand(m),[zeros(ms,nth);0.5*randn(mg,nth)],zeros(Cint,m)
+        bl[4] = bu[4]; senses[4] = DAQP.EQUALITY
+        iseven(seed) && (bl[2] = bu[2]) # Simple bound that is an equality constraint (detected from the bounds)
+        bl[5] = -1e30 # One-sided
+        mpQP = (;H,f,f_theta,A,bu,bl,W,senses)
+        AS0 = seed > 4 ? [6,m+7] : Int[]
+        sense = copy(senses)
+        isempty(AS0) || (sense[6] = DAQP.ACTIVE; sense[7] = DAQP.ACTIVE+DAQP.LOWER)
+        part = certify(mpQP,P_theta,AS0;opts=daqp_c_settings(mpQP;verbose=0))[1]
+        @test all(findall(bu .== bl) ⊆ r.AS for r in part)
+        n_compared,n_diff = 0,0
+        for _ in 1:100
+            θ = 2*rand(nth).-1
+            inds = ASCertain.pointlocation(θ,part)
+            length(inds) == 1 || continue
+            d = DAQP.Model()
+            DAQP.setup(d,copy(H),f+f_theta*θ,copy(A),bu+W*θ,bl+W*θ,copy(sense))
+            exitflag,info = DAQP.solve(d)[3:4]
+            r = part[inds[1]]
+            n_compared += 1
+            n_diff += r.iter != info.iterations || (exitflag == DAQP.INFEASIBLE) != (r.state == ASCertain.INFEASIBLE)
+        end
+        @test n_compared >= 95
+        @test n_diff == 0
+        # The default settings (daqp_jl)
+        q = ASCertain.singlesided(mpQP)
+        rows = findall(i->q.senses[i] != DAQP.IMMUTABLE && !(i > m && bu[i-m] == bl[i-m]),1:2m)
+        AS0_jl = Int[findfirst(==(i),rows) for i in AS0]
+        part = certify(mpQP,P_theta,AS0;opts=CertSettings(verbose=0))[1]
+        θs = [2*rand(nth).-1 for _ in 1:50]
+        @test all(θs) do θ
+            inds = ASCertain.pointlocation(θ,part)
+            qp = QP(q,θ)
+            length(inds) != 1 || part[inds[1]].iter == DAQP.daqp_jl(qp.H,qp.f,qp.A[rows,:],qp.b[rows],qp.senses[rows],copy(AS0_jl))[5]
+        end
+    end
+    # Linearly dependent equality constraints, and LPs
+    mpQP = (H=Matrix(1.0I,2,2),f=zeros(2),f_theta=[1.0 0;0 1],A=[1.0 1;1 1],bu=ones(2),bl=ones(2),W=zeros(2,2))
+    @test_throws ErrorException certify(mpQP,P_theta;opts=CertSettings(verbose=0))
+    @test_throws ErrorException certify(merge(mpQP,(H=zeros(2,2),)),P_theta;opts=CertSettings(verbose=0))
+end
+
 @testset "Witnesses" begin
     # Avoiding LPs with witness points/box bounds should not change the partition
     mpQP_w,P_theta_w = ASCertain.generate_mpQP(5,8,2)

@@ -25,6 +25,7 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
     # No indices can be added -> Global optimum
     cands = region.IS[:];
     cands[prob.bounds_table[region.AS]].=false;# Both bounds cannot be active 
+    cands[prob.senses .& DAQP.IMMUTABLE .!= 0] .= false;# Equality constraints (and ignored constraints) are never added
     cands[region.feas_cons].=false;# These constraints cannot be primal infeasible 
     ind_cands = findall(cands); 
     #ind_cands = setdiff(ind_cands,region.feas_cons);
