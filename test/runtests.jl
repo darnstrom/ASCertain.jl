@@ -325,115 +325,53 @@ end
 end
 
 @testset "Simple bounds and equality constraints" begin
-    nth = 2
+    n,ms,mg,nth = 5,3,6,2
+    m = ms+mg
     P_theta = (A=zeros(nth,0),b=zeros(0),ub=ones(nth),lb=-ones(nth))
-    for seed in 1:24
+    for seed in 1:8
         Random.seed!(seed)
-        n,mg = rand(4:6),rand(4:7)
-        ms,neq,δ = rand((0,2,n)),seed%3,rand((0,1e-5))
-        m = ms+mg
         M = randn(n,n)
-        H = isodd(seed) ? M*M'+0.01*I : Matrix(Diagonal(0.1 .+rand(n)))
-        f,f_theta,A = randn(n),3*randn(n,nth),randn(mg,n)
-        δ > 0 && (A[end,:] = A[end-1,:]+δ*randn(n)) # Almost parallel constraints
+        H,f,f_theta,A = M*M'+0.01*I,randn(n),3*randn(n,nth),randn(mg,n)
         bu,bl,W,senses = rand(m),-rand(m),[zeros(ms,nth);0.5*randn(mg,nth)],zeros(Cint,m)
-        for i in ms+1:ms+neq
-            bl[i] = bu[i] = 0.3*randn()
-            iseven(i) && (senses[i] = DAQP.EQUALITY) # (also detected from the bounds)
-        end
-        ms > 0 && seed%5 == 0 && (bl[1] = bu[1] = 0.2)
-        bl[m-2] = -Inf # One-sided
-        AS0 = isodd(seed÷2) ? [2m,m-1] : Int[] # Lower bound of m and upper bound of m-1
+        bl[4] = bu[4]; senses[4] = DAQP.EQUALITY
+        iseven(seed) && (bl[2] = bu[2]) # Simple bound that is an equality constraint (detected from the bounds)
+        bl[5] = -1e30 # One-sided
         mpQP = (;H,f,f_theta,A,bu,bl,W,senses)
-
-        part = certify(mpQP,P_theta,AS0;opts=daqp_c_settings(mpQP;verbose=0,storage_level=2))[1]
-        part_jl = certify(mpQP,P_theta,AS0;opts=CertSettings(verbose=0))[1]
-        eqs = findall(bu .== bl)
-        # daqp_jl does not support ignored constraints
-        q = ASCertain.singlesided(mpQP)
-        rows = findall(q.senses .!= DAQP.IMMUTABLE)
-        q = ASCertain.MPQP(q.H,q.f,q.f_theta,q.H_theta,q.A[rows,:],q.b[rows,:],q.W[rows,:],Int[],q.senses[rows])
-        AS0_jl = Int[findfirst(==(i),rows) for i in [eqs;AS0]]
-        n_diff,n_diff_WS,n_diff_D,n_diff_jl,n_tested = 0,0,0,0,0
-        for _ in 1:50
-            θ = 2*rand(nth).-1
-            inds = ASCertain.pointlocation(θ,part)
-            if(length(inds) == 1)
-                n_tested += 1
-                r = part[inds[1]]
-                sense = copy(senses)
-                isempty(AS0) || (sense[m] = DAQP.ACTIVE+DAQP.LOWER; sense[m-1] = DAQP.ACTIVE)
-                d = DAQP.Model()
-                DAQP.setup(d,copy(H),f+f_theta*θ,copy(A),bu+W*θ,max.(bl,-1e30)+W*θ,sense)
-                exitflag,info = DAQP.solve(d)[3:4]
-                n_diff += r.iter != info.iterations || (exitflag == DAQP.INFEASIBLE) != (r.state == ASCertain.INFEASIBLE)
-                if(exitflag == DAQP.OPTIMAL && r.state == ASCertain.OPTIMAL)
-                    GC.@preserve d begin
-                        work = unsafe_load(Ptr{DAQP.Workspace}(d.work))
-                        WS = [unsafe_load(work.WS,i)+1 for i in 1:work.n_active]
-                        D = [unsafe_load(work.D,i) for i in 1:work.n_active]
-                    end
-                    n_diff_WS += mod1.(r.AS,m) != WS
-                    n_diff_D += r.D != D # (exactly the same factorization)
-                    @test eqs ⊆ r.AS
-                end
-            end
-            inds = ASCertain.pointlocation(θ,part_jl)
-            if(δ == 0 && length(inds) == 1)
-                n_diff_jl += part_jl[inds[1]].iter != DAQP.daqp_jl(QP(q,θ),copy(AS0_jl))[5]
-            end
-        end
-        @test n_tested >= 48
-        @test n_diff == 0
-        @test n_diff_WS == 0
-        @test n_diff_D == 0
-        @test n_diff_jl == 0
-    end
-
-    # Linearly dependent equality constraints
-    A = [1.0 1 0; 0 1 1; 1 2 1]
-    mpQP(b3,W3) = (H=Matrix(1.0I,3,3),f=zeros(3),f_theta=[1.0 0;0 1;1 1],A,bu=[0.1,0.2,b3,1,1],bl=[0.1,0.2,b3,-1,-1],
-                   W=[1.0 0;0 1;W3;0 0;0 0],senses=zeros(Cint,5))
-    q = mpQP(0.3,[1.0 1]) # Implied by the first two
-    q = merge(q,(A=[A;[1.0 0 0;0 0 1]],))
-    for opts_eq in (daqp_c_settings(q;verbose=0),CertSettings(verbose=0))
-        part = certify(q,P_theta;opts=opts_eq)[1]
-        @test all(r->issubset([1,2],r.AS) && 3 ∉ r.AS && 8 ∉ r.AS,part)
-        for (b3,W3) in ((0.4,[1.0 1]),(0.3,[1.0 0])) # Not implied
-            @test_throws ErrorException certify(merge(mpQP(b3,W3),(A=q.A,)),P_theta;opts=opts_eq)
-        end
-    end
-    @test_throws ErrorException certify(merge(q,(H=zeros(3,3),)),P_theta;opts=CertSettings(verbose=0)) # LP
-end
-
-@testset "Cycling and refactorization" begin
-    # Almost parallel constraints, for which rounding errors would make the certification cycle, or for which constraints
-    # are dropped when DAQP refactorizes the working set
-    δ,n_compared,n_diff = 1e-5,0,0
-    P_theta = (A=zeros(2,0),b=zeros(0),ub=ones(2),lb=-ones(2))
-    for seed in (14,39,42,59,73,96,102)
-        Random.seed!(seed)
-        n,m = rand(3:7),rand(4:10)
-        M = randn(n,n)
-        H,f,f_theta,A = M*M'+0.01*I,randn(n,1),3*randn(n,2),randn(m,n)
-        A[end,:] = A[end-1,:]+δ*randn(n)
-        A[1,:] = A[2,:]+δ*randn(n)
-        bu,bl,W = rand(m),-rand(m),0.5*randn(m,2)
-        mpQP = ASCertain.MPQP(H,f,f_theta,zeros(0,0),[A;-A],reshape([bu;-bl],:,1),[W;-W],[m+1:2m;1:m])
-        part = certify(mpQP,P_theta;opts=daqp_c_settings(mpQP;verbose=0))[1]
-        @test all(r->r.state != ASCertain.ITERLIM,part)
+        AS0 = seed > 4 ? [6,m+7] : Int[]
+        sense = copy(senses)
+        isempty(AS0) || (sense[6] = DAQP.ACTIVE; sense[7] = DAQP.ACTIVE+DAQP.LOWER)
+        part = certify(mpQP,P_theta,AS0;opts=daqp_c_settings(mpQP;verbose=0))[1]
+        @test all(findall(bu .== bl) ⊆ r.AS for r in part)
+        n_compared,n_diff = 0,0
         for _ in 1:100
-            θ = 2*rand(2).-1
+            θ = 2*rand(nth).-1
             inds = ASCertain.pointlocation(θ,part)
             length(inds) == 1 || continue
             d = DAQP.Model()
-            DAQP.setup(d,copy(H),f[:]+f_theta*θ,copy(A),bu+W*θ,bl+W*θ,zeros(Cint,m))
+            DAQP.setup(d,copy(H),f+f_theta*θ,copy(A),bu+W*θ,bl+W*θ,copy(sense))
+            exitflag,info = DAQP.solve(d)[3:4]
+            r = part[inds[1]]
             n_compared += 1
-            n_diff += part[inds[1]].iter != DAQP.solve(d)[4].iterations
+            n_diff += r.iter != info.iterations || (exitflag == DAQP.INFEASIBLE) != (r.state == ASCertain.INFEASIBLE)
+        end
+        @test n_compared >= 95
+        @test n_diff == 0
+        # The default settings (daqp_jl)
+        q = ASCertain.singlesided(mpQP)
+        rows = findall(i->q.senses[i] != DAQP.IMMUTABLE && !(i > m && bu[i-m] == bl[i-m]),1:2m)
+        AS0_jl = Int[findfirst(==(i),rows) for i in AS0]
+        part = certify(mpQP,P_theta,AS0;opts=CertSettings(verbose=0))[1]
+        θs = [2*rand(nth).-1 for _ in 1:50]
+        @test all(θs) do θ
+            inds = ASCertain.pointlocation(θ,part)
+            qp = QP(q,θ)
+            length(inds) != 1 || part[inds[1]].iter == DAQP.daqp_jl(qp.H,qp.f,qp.A[rows,:],qp.b[rows],qp.senses[rows],copy(AS0_jl))[5]
         end
     end
-    @test n_compared >= 690
-    @test n_diff == 0
+    # Linearly dependent equality constraints, and LPs
+    mpQP = (H=Matrix(1.0I,2,2),f=zeros(2),f_theta=[1.0 0;0 1],A=[1.0 1;1 1],bu=ones(2),bl=ones(2),W=zeros(2,2))
+    @test_throws ErrorException certify(mpQP,P_theta;opts=CertSettings(verbose=0))
+    @test_throws ErrorException certify(merge(mpQP,(H=zeros(2,2),)),P_theta;opts=CertSettings(verbose=0))
 end
 
 @testset "Witnesses" begin

@@ -25,12 +25,9 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
     # No indices can be added -> Global optimum
     cands = region.IS[:];
     cands[prob.bounds_table[region.AS]].=false;# Both bounds cannot be active 
-    for i in eachindex(cands) # Equality constraints (and ignored constraints) are never added
-        prob.senses[i]&DAQP.IMMUTABLE != 0 && (cands[i] = false)
-    end
+    cands[prob.senses .& DAQP.IMMUTABLE .!= 0] .= false;# Equality constraints (and ignored constraints) are never added
     cands[region.feas_cons].=false;# These constraints cannot be primal infeasible 
     ind_cands = findall(cands); 
-    is_cycling(region,opts) && empty!(ind_cands)
     #ind_cands = setdiff(ind_cands,region.feas_cons);
 
     if(isempty(ind_cands))
@@ -38,7 +35,9 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
             return nothing
         end
         region.state=OPTIMAL;
-        terminate_optimal(prob,region,opts,ws,partition);
+        region.ASs=[region.ASs falses(size(region.ASs,1))];
+        region.ASs[region.AS,end].=true;
+        terminate(region,ws,opts,opts.storage_level);
         return nothing 
     end
 
@@ -78,7 +77,9 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
         region.state=OPTIMAL;
         region.Ath= zeros(prob.n_theta,0); 
         region.bth= zeros(0); 
-        terminate_optimal(prob,region,opts,ws,partition);
+        region.ASs=[region.ASs falses(size(region.ASs,1))];
+        region.ASs[region.AS,end].=true;
+        terminate(region,ws,opts,opts.storage_level);
         return nothing;
     end
 
@@ -105,40 +106,12 @@ function cert_add_constraint(prob::CertProblem,region::Region,opts::CertSettings
         ws.m+=k #Update global model (since last)  
         region.state=OPTIMAL;
         region.start_ind =ws.m;
-        terminate_optimal(prob,region,opts,ws,partition);
+        region.ASs=[region.ASs falses(size(region.ASs,1))];
+        region.ASs[region.AS,end].=true;
+        terminate(region,ws,opts,opts.storage_level);
     end
 
     return nothing 
-end
-
-## In exact arithmetic, the dual objective increases => a working set never recurs for a CSP that is dual feasible. If it does, the
-# constraints are only violated due to rounding errors (for small pivots). DAQP in C also stops if it is cycling
-is_cycling(region,opts) = opts.c_factorization && !isempty(region.D) && minimum(region.D) < 1e-6 &&
-    count(c->(sum(c) == length(region.AS) && all(i->c[i],region.AS)),eachcol(region.ASs)) >= 3
-
-## Terminate a region where the working set is optimal
-function terminate_optimal(prob,region,opts,ws,partition)
-    # DAQP in C refactorizes the working set (once) if a pivot is small, with the constraints in order. This takes an
-    # iteration, and if the working set then becomes singular, some constraints are dropped and the iterations continue
-    if(opts.refactor_tol > 0 && length(region.D) > 2 && minimum(region.D) < opts.refactor_tol && !haskey(region.kappa,:refactored))
-        region.iter += 1
-        WS,L,D = activate_constraints(region.AS,prob,opts)
-        n_active, order = length(region.AS), indexin(WS,region.AS)
-        region.IS[setdiff(region.AS,WS)] .= true
-        region.AS,region.L,region.D,region.Lam = WS,L,D,region.Lam[:,order]
-        if(length(WS) < n_active)
-            region.Lam = [zeros(prob.n_theta,length(WS)); ones(1,length(WS))]
-            region.feas_cons = falses(length(region.feas_cons))
-            region.add_ind, region.reuse_ind = 0, 0
-            region.kappa = merge(region.kappa,Dict{Symbol,Any}(:refactored=>true))
-            region.state = REMOVE
-            push!(partition,region)
-            return
-        end
-    end
-    region.ASs=[region.ASs falses(size(region.ASs,1))];
-    region.ASs[region.AS,end].=true;
-    terminate(region,ws,opts,opts.storage_level);
 end
 
 ## Add regions where candidate i is added, i.e., where μᵢ(θ) < -ϵᵢ and μᵢ(θ) < μⱼ(θ) for all j with μⱼ(θ) < -ϵⱼ
@@ -149,8 +122,6 @@ function added_regions!(partition,region,prob,opts,ws,μ,ϵp,ind_cands,cands,i,p
     halfplane!(k,a,b) = (ws.Ath[:,m+k+1] .= a; ws.bth[m+k+1] = b;
                          max(normalize_halfplane!(ws.Ath,ws.bth,m+k+1;rhs_offset=opts.eps_gap)-m,-1))
     μi = @view μ[1:end-1,i]
-    # DAQP in C compares both bounds of a constraint before it continues with the next one
-    order(j) = opts.c_factorization ? min(ind_cands[j],prob.bounds_table[ind_cands[j]]) : ind_cands[j]
     while pos <= length(cands)
         j = cands[pos]; pos += 1
         if(i==j)
@@ -162,7 +133,7 @@ function added_regions!(partition,region,prob,opts,ws,μ,ϵp,ind_cands,cands,i,p
             if(Δϵ > opts.eps_gap*max(norm(μi),norm(μj))) # (otherwise empty)
                 # μⱼ(θ) ≤ μᵢ(θ), μⱼ(θ) ≥ -ϵⱼ
                 tie = istie(μi-μj, μ[end,j]-μ[end,i], max(norm(view(μ,:,i)),norm(view(μ,:,j))))
-                kj = tie ? (order(j) < order(i) ? k : -1) : halfplane!(k,μj-μi,μ[end,i]-μ[end,j]+2*opts.delta_mu)
+                kj = tie ? (j < i ? k : -1) : halfplane!(k,μj-μi,μ[end,i]-μ[end,j]+2*opts.delta_mu)
                 kj >= 0 && (kj = halfplane!(kj,-μj,μ[end,j]+tol_at(ϵp,j)+opts.delta_mu))
                 if(kj >= 0 && find_feasible_point(ws,kj,opts.use_witnesses) > 0)
                     added_regions!(partition,region,prob,opts,ws,μ,ϵp,ind_cands,cands,i,pos,kj)
@@ -170,7 +141,7 @@ function added_regions!(partition,region,prob,opts,ws,μ,ϵp,ind_cands,cands,i,p
             end
             # μᵢ(θ) < μⱼ(θ)
             if(istie(μi-μj, μ[end,j]-μ[end,i], max(norm(view(μ,:,i)),norm(view(μ,:,j)))))
-                order(j) < order(i) ? (return nothing) : continue
+                j < i ? (return nothing) : continue
             end
             k = halfplane!(k,μi-μj,-μ[end,i]+μ[end,j]+2*opts.delta_mu)
         end
@@ -297,7 +268,6 @@ function cert_remove_constraint(prob::DualCertProblem,region::Region,opts::CertS
                 dependency_direction(region.L,region.D,i_add)
         else
             p̂= -DAQP.compute_singulardirection(region.L,region.D,singular_ind)
-            !isnothing(prob.c_ldp) && prob.c_ldp.reversed[region.AS[singular_ind]] && (p̂ .*= -1)
         end
 
         # Update feasible candidates

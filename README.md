@@ -53,16 +53,12 @@ Current limitations of the distributed mode:
 3. Workers should be started with the same project environment, which is typically what you want on an HPC cluster as well.
 
 ## Simple bounds and equality constraints
-Problems can also be given as in DAQP, with both upper and lower bounds
-```
-bl + W θ ≤ [x[1:ms]; A x] ≤ bu + W θ
-```
-where the first `ms = length(bu)-size(A,1)` constraints are simple bounds. `senses[i] = 5` marks constraint `i` as an equality constraint (as does `bu[i] = bl[i]`):
+Problems can also be given as in DAQP, i.e., with the constraints `bl + W θ ≤ [x[1:ms]; A x] ≤ bu + W θ`, where the first `ms = length(bu)-size(A,1)` constraints are simple bounds. Constraint `i` is an equality constraint if `senses[i] = 5` (or `bu[i] = bl[i]`):
 ```julia
 mpQP = (H=H, f=f, f_theta=f_theta, A=A, bu=bu, bl=bl, W=W, senses=senses)
 (part,iter_max) = certify(mpQP,P_theta,AS;opts);
 ```
-In the resulting working sets (and in `AS`), `i` is the upper bound of constraint `i`, and `i+length(bu)` is its lower bound. Equality constraints are always in the working set, and should not be included in `AS`. They are not supported for LPs.
+In working sets, `i` is the upper bound and `i+length(bu)` the lower bound of constraint `i`. Equality constraints are always active, and do not need to be in `AS`.
 
 ## Certifying the C implementation of DAQP
 The default settings correspond to the Julia implementation `daqp_jl` in DAQPBase. The C implementation has other tolerances, which can matter, for example, if some constraints are almost parallel. Use `daqp_c_settings` to certify it:
@@ -70,7 +66,6 @@ The default settings correspond to the Julia implementation `daqp_jl` in DAQPBas
 opts = daqp_c_settings(mpQP; verbose=0)
 (part,iter_max) = certify(mpQP,P_theta,AS;opts);
 ```
-The LDP and the factorization of the working set are then computed with the C code in `DAQP_jll`. This corresponds to solving the QP with `setup` and `solve`. (`quadprog` first checks if the unconstrained solution is feasible, and might eliminate equality constraints.) Soft constraints are not supported.
 
 ## Settings for efficiency
 The following settings in `CertSettings` reduce the time spent on the feasibility problems (LPs) that are solved during the certification. They are all enabled by default and do not change the certified partition.
