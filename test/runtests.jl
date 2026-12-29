@@ -14,6 +14,23 @@ function is_finished(r::Region)
                       ASCertain.UNBOUNDED])
 end
 
+# Solve the QP at θ with DAQP. Lower bounds are given as constraints m+1:2m (if there are any)
+function setup_daqp(mpQP,θ,AS0;settings...)
+    b = vec(mpQP.b)+mpQP.W*θ
+    m = length(b)
+    double_sided = mpQP.bounds_table == [m÷2+1:m;1:m÷2]
+    double_sided && (m ÷= 2)
+    sense = zeros(Cint,m)
+    for i in AS0
+        sense[mod1(i,m)] = i > m ? DAQP.ACTIVE+DAQP.LOWER : DAQP.ACTIVE
+    end
+    d = DAQP.Model()
+    isempty(settings) || DAQP.settings(d,Dict{Symbol,Any}(settings))
+    DAQP.setup(d,copy(mpQP.H),vec(mpQP.f)+mpQP.f_theta*θ,mpQP.A[1:m,:],b[1:m],double_sided ? -b[m+1:end] : fill(-1e30,m),sense)
+    return d
+end
+daqp_iterations(mpQP,θ,AS0;settings...) = DAQP.solve(setup_daqp(mpQP,θ,AS0;settings...))[4].iterations
+
 # Generate example mpQP
 n,m,nth = 5,5,4
 mpQP,P_theta = ASCertain.generate_mpQP(n,m,nth)
@@ -40,8 +57,7 @@ opts.store_ASs=true
         inds = ASCertain.pointlocation(th,part,eps_gap=opts.eps_gap);
         push!(containment_inds,length(inds))
         if(length(inds)>0)
-            x,lam,AS,J,iter = DAQP.daqp_jl(QP(mpQP,th),deepcopy(AS0));
-            diff_iters[n] = part[inds[1]].iter-iter;
+            diff_iters[n] = part[inds[1]].iter-daqp_iterations(mpQP,th,AS0);
         end
     end
     @test ~any(containment_inds.==0) # No holes
@@ -53,8 +69,7 @@ opts.store_ASs=true
     for p in part
         θ,r = p.chebyball
         θ ∉ Polyhedron(p.Ath,p.bth) && continue # Might be hard to find a point in narrow regions
-        x,lam,AS,J,iter = DAQP.daqp_jl(QP(mpQP,θ),deepcopy(AS0));
-        push!(diff_iters,p.iter-iter)
+        push!(diff_iters,p.iter-daqp_iterations(mpQP,θ,AS0))
     end
     @test sum(abs.(diff_iters))==0
 
@@ -91,8 +106,7 @@ end
         inds = ASCertain.pointlocation(th,part,eps_gap=opts.eps_gap);
         push!(containment_inds,length(inds))
         if(length(inds)>0)
-            x,lam,AS,J,iter = DAQP.daqp_jl(QP(mpQP,th),deepcopy(AS0));
-            diff_iters[n] = part[inds[1]].iter-iter;
+            diff_iters[n] = part[inds[1]].iter-daqp_iterations(mpQP,th,AS0);
         end
     end
     @test ~any(containment_inds.==0) # No holes
@@ -107,7 +121,7 @@ end
                             A,reshape([15.0,6,-3],3,1),reshape([1.0,0,0],3,1),Int[],zeros(Cint,3))
     P_r = (A=zeros(1,0),b=Float64[],lb=[-1.0],ub=[1.0])
     part,iter_max = certify(mpQP_r,P_r,[1,2,3];opts=CertSettings(verbose=0))
-    iter = DAQP.daqp_jl(QP(mpQP_r,[0.0]),[1,2,3])[5]
+    iter = daqp_iterations(mpQP_r,[0.0],[1,2,3])
     @test only(part).AS == [3]
     @test iter_max == only(part).iter == iter == 5
 end
@@ -136,36 +150,12 @@ end
                 inds = ASCertain.pointlocation(θ,part)
                 push!(ninds,length(inds))
                 isempty(inds) && continue
-                iter = DAQP.daqp_jl(QP(mpQP,θ),copy(AS0))[5]
+                iter = daqp_iterations(mpQP,θ,AS0)
                 push!(diff_iters,part[inds[1]].iter-iter)
             end
             @test all(ninds .== 1) # No holes or overlaps
             @test all(diff_iters .== 0)
         end
-    end
-end
-
-@testset "LDL with zero pivot" begin
-    L,D = ASCertain.updateLDLadd(ones(1,1),[0.0],[0.5],1.0)
-    @test L == [1 0; 0 1]
-    @test D == [0.0,1.0]
-    # Pivot of about 1e-10 is only zero if it is below sing_tol
-    l = sqrt(1-1e-10)
-    @test ASCertain.updateLDLadd(ones(1,1),[1.0],[l],1.0)[2][2] == 0
-    @test ASCertain.updateLDLadd(ones(1,1),[1.0],[l],1.0;sing_tol=3.7e-11)[2][2] ≈ 1e-10 rtol=1e-4
-end
-
-@testset "Singularity tolerance setting" begin
-    # Almost parallel constraints (pivot of 1e-10) in the initial working set and when adding a constraint
-    A = [1.0 0; 1 1e-5; 0 1]
-    mpQP = ASCertain.MPQP([1.0 0;0 1],zeros(2,1),[1.0 0;0 1],zeros(0,0),A,ones(3,1),zeros(3,2))
-    prob = ASCertain.setup_certproblem(mpQP)
-    Ath,bth = [Matrix(1.0I,2,2) Matrix(-1.0I,2,2)],ones(4)
-    for (sing_tol,singular) in ((1e-9,true),(3.7e-11,false))
-        R0 = Region([1,2],Ath,bth,prob;sing_tol)
-        @test (R0.D[2] == 0) == singular
-        R1 = ASCertain.spawn_region(Region([1],Ath,bth,prob;sing_tol),2,Ath,bth,Float64[],prob;sing_tol)
-        @test (R1.D[2] == 0) == singular
     end
 end
 
@@ -179,66 +169,49 @@ end
         prob = ASCertain.setup_certproblem(mpQP)
         R = Region(collect(1:n),Ath,bth,prob;sing_tol=0.0)
         @test all(R.D .> 0)
-        @test ASCertain.spawn_region(R,n+1,Ath,bth,Float64[],prob;sing_tol=0.0).D[end] == 0
-        @test Region(collect(1:n+1),Ath,bth,prob;sing_tol=0.0).D[end] == 0
+        f = ASCertain.CFactorization(prob,0.0)
+        @test ASCertain.spawn_region(R,n+1,Ath,bth,Float64[],prob,f).D[end] <= 0
     end
 end
 
 @testset "Primal tolerance for each constraint" begin
     # DAQP (in C) scales primal_tol with the normalization of the constraints (large tolerance to make it visible)
     primal_tol = 1e-2
-    n_diff, n_diff_unscaled = 0, 0
+    n_diff = 0
     for seed in 1:4
         Random.seed!(seed)
         n,m,nth = 4,10,2
         M = randn(n,n)
-        H,f,f_theta,A,b,W = M*M'+0.1*I,randn(n),randn(n,nth),randn(m,n),rand(m),randn(m,nth)
-        mpQP = ASCertain.MPQP(H,reshape(f,:,1),f_theta,zeros(0,0),A,reshape(b,:,1),W)
+        mpQP = ASCertain.MPQP(M*M'+0.1*I,randn(n,1),randn(n,nth),zeros(0,0),randn(m,n),rand(m,1),randn(m,nth))
         P_theta = (A=zeros(nth,0),b=zeros(0),ub=ones(nth),lb=-ones(nth))
-        primal_tols = primal_tol*[1/norm(r) for r in eachrow(A/cholesky(Symmetric(H)).U)]
-        optss = (CertSettings(verbose=0,eps_primal=primal_tol,primal_tols=primal_tols), CertSettings(verbose=0,eps_primal=primal_tol))
-        parts = [certify(mpQP,P_theta,Int[];opts=o)[1] for o in optss]
+        part = certify(mpQP,P_theta,Int[];opts=CertSettings(verbose=0,eps_primal=primal_tol))[1]
         for _ in 1:500
             θ = 2*rand(nth).-1
-            d = DAQP.Model()
-            DAQP.settings(d,Dict(:primal_tol=>primal_tol))
-            DAQP.setup(d,copy(H),f+f_theta*θ,copy(A),b+W*θ,fill(-1e30,m),zeros(Cint,m))
-            iter = DAQP.solve(d)[4].iterations
-            iters = [[part[i].iter for i in ASCertain.pointlocation(θ,part)] for part in parts]
-            n_diff += iters[1] != [iter]
-            n_diff_unscaled += iters[2] != [iter]
+            iter = daqp_iterations(mpQP,θ,Int[];primal_tol)
+            n_diff += [part[i].iter for i in ASCertain.pointlocation(θ,part)] != [iter]
         end
     end
     @test n_diff == 0
-    @test n_diff_unscaled > 0
 end
 
-# Working sets of the C implementation of DAQP (from DAQP_jll) after 1,2,... iterations, obtained by limiting the number of
-# iterations. The constraints are l(θ) ≤ Ax ≤ u(θ) with lower bounds as constraints m+1:2m (if there are any)
-function daqp_c_path(H,f,A,u,l,AS0)
-    m = length(u)
-    sense = zeros(Cint,m)
-    for i in AS0
-        sense[mod1(i,m)] = i > m ? DAQP.ACTIVE+DAQP.LOWER : DAQP.ACTIVE
-    end
+# Working sets in DAQP after 1,2,... iterations, obtained by limiting the number of iterations
+function daqp_path(mpQP,θ,AS0)
     path = BitSet[]
     for k in 1:100
-        d = DAQP.Model()
-        DAQP.settings(d,Dict(:iter_limit=>k))
-        DAQP.setup(d,copy(H),copy(f),copy(A),copy(u),copy(l),copy(sense))
+        d = setup_daqp(mpQP,θ,AS0;iter_limit=k)
         exitflag,info = DAQP.solve(d)[3:4]
         GC.@preserve d begin
             work = unsafe_load(Ptr{DAQP.Workspace}(d.work))
             WS = [unsafe_load(work.WS,i)+1 for i in 1:work.n_active]
             islower = [unsafe_load(work.sense,i)&DAQP.LOWER != 0 for i in WS]
         end
-        push!(path,BitSet(WS+m*islower))
+        push!(path,BitSet(WS+work.m*islower))
         exitflag == DAQP.ITERLIMIT || return path,exitflag,info.iterations
     end
     error("Too many iterations")
 end
 
-@testset "C implementation of DAQP" begin
+@testset "Sequence of working sets" begin
     remove_repeated(path) = [path[i] for i in eachindex(path) if i == 1 || path[i] != path[i-1]]
     n,m,nth = 4,8,2
     for double_sided in (false,true), warm in (false,true), δ in (0,1e-5)
@@ -255,14 +228,13 @@ end
                 ASCertain.MPQP(H,reshape(f,:,1),f_theta,zeros(0,0),A,reshape(b,:,1),W)
             P_theta = (A=zeros(nth,0),b=zeros(0),ub=ones(nth),lb=-ones(nth))
             AS0 = !warm ? Int[] : double_sided ? [1,m+4] : [1,4]
-            part = certify(mpQP,P_theta,AS0;opts=daqp_c_settings(mpQP;verbose=0,store_ASs=true))[1]
+            part = certify(mpQP,P_theta,AS0;opts=CertSettings(verbose=0,store_ASs=true))[1]
             for _ in 1:100
                 θ = 2*rand(nth).-1
                 inds = ASCertain.pointlocation(θ,part)
                 length(inds) == 1 || continue # (in a gap between regions, due to eps_gap)
                 r = part[inds[1]]
-                l = double_sided ? -(b.+1)+W*θ : fill(-1e30,m)
-                path,exitflag,iter = daqp_c_path(H,f+f_theta*θ,A,b+W*θ,l,AS0)
+                path,exitflag,iter = daqp_path(mpQP,θ,AS0)
                 path = remove_repeated(path)
                 path_cert = remove_repeated([BitSet(findall(c)) for c in eachcol(r.ASs)])
                 if exitflag == DAQP.INFEASIBLE # The final (singular) working set is not stored in ASs
@@ -280,11 +252,10 @@ end
     end
 end
 
-@testset "Factorization in C" begin
+@testset "Reordering of the working set" begin
     # Warm starts with almost parallel constraints, for which DAQP reorders the working set (daqp_pivot_last),
     # drops dependent constraints from the initial working set, and refactorizes the working set at the optimum
     n,m,nth = 6,14,2
-    n_reordered = 0
     for (seed,δ) in ((1,1e-4),(2,1e-4),(3,1e-5),(4,1e-5),(5,1e-6),(3479,1e-4))
         Random.seed!(seed)
         M = randn(n,n)
@@ -294,17 +265,15 @@ end
         end
         mpQP = ASCertain.MPQP(H,reshape(f,:,1),f_theta,zeros(0,0),A,reshape(b,:,1),W)
         P_theta = (A=zeros(nth,0),b=zeros(0),ub=ones(nth),lb=-ones(nth))
-        parts = [certify(mpQP,P_theta,[1,2,5];opts=daqp_c_settings(mpQP;verbose=0,storage_level=2,c_factorization))[1]
-                 for c_factorization in (true,false)]
+        part = certify(mpQP,P_theta,[1,2,5];opts=CertSettings(verbose=0,storage_level=2))[1]
         n_diff_iter,n_diff_order,n_diff_D = 0,0,0
         θs = [2*rand(nth).-1 for _ in 1:200]
         seed == 3479 && push!(θs,[0.9036589305587945, 0.9950939610136489])
         for θ in θs
-            inds = [ASCertain.pointlocation(θ,part) for part in parts]
-            all(length.(inds) .== 1) || continue
-            r,r_jl = parts[1][inds[1][1]],parts[2][inds[2][1]]
-            d = DAQP.Model()
-            DAQP.setup(d,copy(H),f+f_theta*θ,copy(A),b+W*θ,fill(-1e30,m),Cint[i in (1,2,5) for i in 1:m])
+            inds = ASCertain.pointlocation(θ,part)
+            length(inds) == 1 || continue
+            r = part[inds[1]]
+            d = setup_daqp(mpQP,θ,[1,2,5])
             exitflag,info = DAQP.solve(d)[3:4]
             GC.@preserve d begin
                 work = unsafe_load(Ptr{DAQP.Workspace}(d.work))
@@ -315,13 +284,11 @@ end
             exitflag == DAQP.OPTIMAL || continue
             n_diff_order += r.AS != WS && sort(WS) != WS # (a refactorized working set is sorted)
             n_diff_D += r.AS == WS && !isapprox(r.D,D;atol=1e-8)
-            n_reordered += r.AS != r_jl.AS
         end
         @test n_diff_iter == 0
         @test n_diff_order == 0
         @test n_diff_D == 0
     end
-    @test n_reordered > 0
 end
 
 @testset "Simple bounds and equality constraints" begin
@@ -340,7 +307,7 @@ end
         AS0 = seed > 4 ? [6,m+7] : Int[]
         sense = copy(senses)
         isempty(AS0) || (sense[6] = DAQP.ACTIVE; sense[7] = DAQP.ACTIVE+DAQP.LOWER)
-        part = certify(mpQP,P_theta,AS0;opts=daqp_c_settings(mpQP;verbose=0))[1]
+        part = certify(mpQP,P_theta,AS0;opts=CertSettings(verbose=0))[1]
         @test all(findall(bu .== bl) ⊆ r.AS for r in part)
         n_compared,n_diff = 0,0
         for _ in 1:100
@@ -356,17 +323,6 @@ end
         end
         @test n_compared >= 95
         @test n_diff == 0
-        # The default settings (daqp_jl)
-        q = ASCertain.singlesided(mpQP)
-        rows = findall(i->q.senses[i] != DAQP.IMMUTABLE && !(i > m && bu[i-m] == bl[i-m]),1:2m)
-        AS0_jl = Int[findfirst(==(i),rows) for i in AS0]
-        part = certify(mpQP,P_theta,AS0;opts=CertSettings(verbose=0))[1]
-        θs = [2*rand(nth).-1 for _ in 1:50]
-        @test all(θs) do θ
-            inds = ASCertain.pointlocation(θ,part)
-            qp = QP(q,θ)
-            length(inds) != 1 || part[inds[1]].iter == DAQP.daqp_jl(qp.H,qp.f,qp.A[rows,:],qp.b[rows],qp.senses[rows],copy(AS0_jl))[5]
-        end
     end
     # Linearly dependent equality constraints, and LPs
     mpQP = (H=Matrix(1.0I,2,2),f=zeros(2),f_theta=[1.0 0;0 1],A=[1.0 1;1 1],bu=ones(2),bl=ones(2),W=zeros(2,2))

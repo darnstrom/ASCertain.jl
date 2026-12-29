@@ -19,7 +19,7 @@ function compute_slack(region,prob::DualLPCertProblem,ind_cands)
 end
 
 ## Spawn region
-function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vector{Float64}, p̂::Array{Float64}, prob::DualLPCertProblem; sing_tol=1e-9, cfact=nothing)
+function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vector{Float64}, p̂::Array{Float64}, prob::DualLPCertProblem, _)
     new_region=Region(region.IS[:], region.AS[:],
                       Ath,bth, REMOVE,region.iter+1,
                       region.start_ind,region.add_ind,region.reuse_ind, -1,
@@ -48,7 +48,7 @@ function spawn_region(region::Region, i::Int64, Ath::Matrix{Float64}, bth::Vecto
 end
 
 ## Region constructor
-function Region(AS::Vector{Int64},A::Matrix{Float64},b::Vector{Float64},prob::DualLPCertProblem;sing_tol=1e-9)
+function Region(AS::Vector{Int64},A::Matrix{Float64},b::Vector{Float64},prob::DualLPCertProblem;kwargs...)
     m,n=size(prob.M)
     nth= size(A,1)
     if(isempty(AS))

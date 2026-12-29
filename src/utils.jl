@@ -39,33 +39,6 @@ function pointlocation(th::Vector{Float64}, partition::Vector{Region};eps_gap=0.
     return inds
 end
 
-## updateLDLadd
-# This avoid some vcat/hcat that are currently done in DAQP.jl's version
-# Pivots below sing_tol are set to zero, i.e., the working set is singular
-function updateLDLadd(L,D,b,bet;precision=Float64,sing_tol=1e-9)
-    k = length(b);
-    Ln = zeros(Float64,k+1,k+1); # (entries for zero pivots are not set below)
-    Dn = Array{Float64}(undef,k+1);
-    Dn[1:end-1] .= D
-    @inbounds begin
-        Ln[1:k,1:k] = L
-        Ln[k+1,k+1] = 1
-        if(isempty(D))
-            Dn[end] = bet
-            return Ln,Dn
-        end
-        ldiv!(UnitLowerTriangular(L),b)
-        d = bet
-        for i = 1:k
-            D[i]>sing_tol && (Ln[k+1,i] = b[i]/D[i]);
-            d -= D[i]*Ln[k+1,i]^2
-        end
-        (d<sing_tol) && (d = 0)
-    end
-    Dn[end] = d
-    return Ln,Dn
-end
-
 ## Generate random mpQP
 function generate_mpQP(n,m,nth;double_sided=true)
     M = randn(n,n)
@@ -108,7 +81,7 @@ function merged_certify(prob::DualLPCertProblem,P_theta,AS0,opts)
         x = prob.d[:,AS]/(prob.M[AS,:]')
         μ=prob.d[:,.!AS]-x*(prob.M[.!AS,:])'
         Ath = [P_theta.A I(nth) -I(nth) -μ[1:end-1,:]];
-        ϵp = isempty(opts.primal_tols) ? opts.eps_primal : opts.primal_tols[.!AS]
+        ϵp = primal_tolerance(prob,opts,.!AS)
         bth = [P_theta.b;P_theta.ub;P_theta.lb; μ[end,:].+ϵp];
         AS_int = inds_constr[AS];
         push!(exp_sol,(x=x,Ath=Ath,bth=bth, state=ASs_state[j]))

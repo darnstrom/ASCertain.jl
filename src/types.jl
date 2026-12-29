@@ -30,6 +30,7 @@ struct DualCertProblem{T} <: CertProblem{T}
     R::Cholesky
     V::Matrix{T}
     mVV::Matrix{T}
+    scaling::Vector{Float64} # Norm of the rows of M before the normalization
 end
 
 # DualLPCertProblem
@@ -85,6 +86,7 @@ function setup_certproblem(mpQP;normalize=true)
         d = [W mpQP.b]
     end
     d = d'[:,:]# Col major...
+    scaling = ones(size(M,1))
     if(normalize)
         # Normalize
         norm_factor = 0
@@ -95,6 +97,7 @@ function setup_certproblem(mpQP;normalize=true)
             end
             M[i,:]./=norm_factor
             d[:,i]./=norm_factor
+            scaling[i] = norm_factor
         end
     end
     nth= size(d,1)-1
@@ -111,7 +114,7 @@ function setup_certproblem(mpQP;normalize=true)
     end
     if(isQP)
         return DualCertProblem(M*M', M'[:,:], d, nth, length(mpQP.f), bounds_table, senses,
-                               R, V, -V'*V)
+                               R, V, -V'*V, scaling)
     else
         any(senses .& EQUALITY .== EQUALITY) && error("Equality constraints are not supported for LPs")
         return DualLPCertProblem(mpQP.f[:], M, d, nth, length(mpQP.f), bounds_table, senses)
@@ -142,39 +145,44 @@ mutable struct Region <:AbstractRegion
     warm_WS::Vector{Int64} # Optimal working set of the latest region LDP on its path (see warm_start!)
 end
 
-function Region(AS::Vector{Int64},A::Matrix{Float64},b::Vector{Float64},prob::DualCertProblem;sing_tol=1e-9)
+# Initial region. Equality constraints are activated first, followed by the constraints in AS until one is linearly
+# dependent on the previous ones, which is dropped together with the remaining ones (as in DAQP)
+function Region(AS::Vector{Int64},A::Matrix{Float64},b::Vector{Float64},prob::DualCertProblem;sing_tol=3.7e-11)
+    is_equality(i) = prob.senses[i]&EQUALITY == EQUALITY
+    # (if both bounds are marked as equality constraints, only the first is activated)
+    eqs = [i for (i,j) in enumerate(prob.bounds_table) if is_equality(i) && !(j < i && is_equality(j))]
+    AS0 = [eqs; sort(filter(!is_equality,AS),by=i->min(i,prob.bounds_table[i]))]
+    AS,L,D = Int64[],zeros(0,0),zeros(0)
+    f = CFactorization(prob,sing_tol)
+    for i in AS0
+        ASi,Li,Di = c_add(f,AS,L,D,i)
+        if(Di[end] < sing_tol)
+            is_equality(i) && error("Equality constraint $i is linearly dependent on the other equality constraints")
+            break
+        end
+        AS,L,D = ASi,Li,Di
+    end
+
     n_constr=size(prob.M,2)
     nth= size(A,1)
-    # Create initial L and D
-    L = zeros(eltype(prob.M),0,0)
-    D = zeros(eltype(prob.M),0)
-    for (k,ind) in enumerate(AS)
-        m = prob.M[:,ind]
-        L,D=updateLDLadd(L,D,prob.M[:,AS[1:k-1]]'*m,m'*m;sing_tol)
-        k > prob.n && (D[end] = 0) # (see region_add_constraint)
-    end
     IS = trues(n_constr)
     IS[AS] .= false
     # Create initial lambda (constant)
-    Lam = zeros(nth+1,length(AS))
-    Lam[end,:] .=1
+    Lam = [zeros(nth,length(AS)); ones(1,length(AS))]
     return Region(IS,AS,A,b,REMOVE,1,0,0,0,-1,Lam,
                   falses(n_constr,0),L,D,falses(n_constr),(zeros(0),NaN),Dict(),zeros(0),zeros(0,0),0,Int64[])
 end
 
 
 Base.@kwdef mutable struct CertSettings
+    # Tolerances in DAQP (with the same default values)
     eps_primal::Float64 = 1e-6
-    # Primal tolerance for each (normalized) constraint, instead of eps_primal (empty: eps_primal is used for all).
-    # DAQP in C uses eps_primal/||M_i||, where M_i is row i of A/R (H = R'R) before the normalization (see daqp_c_settings)
-    primal_tols::Vector{Float64} = Float64[]
-    eps_dual::Float64 = 0
-    eps_zero::Float64 = 1e-10
-    sing_tol::Float64 = 1e-9 # Pivots below this are zero, i.e., the working set is singular (daqp_jl: 1e-9, DAQP in C: 3.7e-11)
-    c_factorization::Bool = false # Update the factorization of the working set with the C code in DAQP (which might reorder the working set)
-    # DAQP in C refactorizes the working set at the optimum (which takes an iteration) if a pivot is below this and there are
-    # more than two active constraints (C: 1e-9, but never in branch and bound. 0: never)
-    refactor_tol::Float64 = 0
+    eps_dual::Float64 = 1e-12
+    eps_zero::Float64 = 1e-11
+    sing_tol::Float64 = 3.7e-11 # Pivots below this are zero, i.e., the working set is singular
+    # The working set is refactorized at the optimum (which takes an iteration) if a pivot is below this and there are
+    # more than two active constraints (never in branch and bound. 0: never)
+    refactor_tol::Float64 = 1e-9
     eps_gap::Float64  = 1e-6
     eps_cheby::Float64  = 1e-14
     verbose::Int8 = 2
@@ -207,20 +215,9 @@ Base.@kwdef mutable struct CertSettings
     box_tightening_threshold::Int64 = 0 # Tighten the box of a region with 2n_θ LDPs if at least this many candidates are not decided by it (0: never)
 end
 
-"""
-    opts = daqp_c_settings(mpQP; primal_tol=1e-6, kwargs...)
-
-Settings for certifying the C implementation of DAQP (with default settings) for the QP `mpQP`. The default `CertSettings`
-instead correspond to the Julia implementation `daqp_jl`, which has other tolerances and does not scale the primal tolerance
-with the normalization of the constraints. Other settings in `CertSettings` can be given as keyword arguments.
-"""
-function daqp_c_settings(mpQP; primal_tol=1e-6, kwargs...)
-    mpQP = singlesided(mpQP)
-    R = cholesky((mpQP.H+mpQP.H')/2)
-    primal_tols = [primal_tol/norm(m) for m in eachrow(mpQP.A/R.U)]
-    return CertSettings(;eps_primal=primal_tol, primal_tols, eps_dual=1e-12, eps_zero=1e-11, sing_tol=3.7e-11,
-                        c_factorization=true, refactor_tol=1e-9, kwargs...)
-end
+# DAQP scales the primal tolerance with the normalization of the constraints
+primal_tolerance(prob::DualCertProblem,opts,inds) = opts.eps_primal./prob.scaling[inds]
+primal_tolerance(prob::DualLPCertProblem,opts,inds) = opts.eps_primal
 
 # Workspace for updating the factorization of the working set with the C code in DAQP (see cfactorization.jl)
 struct CFactorization
@@ -264,19 +261,6 @@ mutable struct CertWorkspace
     warm_key::Tuple{Int64,Int64} # (region, number of constraints) that warm_WS belongs to
     warm_WS::Vector{Int64} # Optimal working set of the current region
     warm_hint::Vector{Int64} # warm_WS of the current region (inherited, updated in place by warm_start!)
-    factorization::Union{Nothing,CFactorization} # Used if opts.c_factorization
+    factorization::Union{Nothing,CFactorization}
 end
 
-
-struct QP
-    H::Matrix{Float64}
-    f::Vector{Float64}
-    A::Matrix{Float64}
-    b::Vector{Float64}
-    senses::Vector{Cint}
-end
-
-function QP(mpQP, theta::Vector{Float64})
-    mpQP = singlesided(mpQP)
-    return QP(mpQP.H,mpQP.f[:,1]+mpQP.f_theta*theta,mpQP.A,mpQP.b[:,1]+mpQP.W*theta,mpQP.senses) # TODO, refine f and b as vectors in LMPC...
-end
