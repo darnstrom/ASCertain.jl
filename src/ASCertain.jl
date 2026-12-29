@@ -6,8 +6,8 @@ const DAQP = DAQPBase
 export certify, merged_certify,
        Region,
        DualCertProblem,DualLPCertProblem,
-       MPQP,QP,
-       CertSettings, daqp_c_settings
+       MPQP,
+       CertSettings
 @enum State REMOVE ADD OPTIMAL INFEASIBLE ITERLIM UNBOUNDED
 include("types.jl");
 include("cfactorization.jl");

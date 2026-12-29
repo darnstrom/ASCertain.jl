@@ -77,9 +77,8 @@ function c_remove(f::CFactorization,AS,L,D,rm_ind)
     return unload!(f)
 end
 
-# Workspace for the factorization in C (nothing if the factorization in Julia is used)
+# Workspace for the factorization
 function c_factorization(ws,prob::DualCertProblem,opts)
-    opts.c_factorization || return nothing
     f = ws.factorization
     if isnothing(f) || f.M !== prob.M || f.settings[1].sing_tol != opts.sing_tol
         f = ws.factorization = CFactorization(prob,opts.sing_tol)
@@ -88,34 +87,3 @@ function c_factorization(ws,prob::DualCertProblem,opts)
 end
 
 c_factorization(ws,prob::CertProblem,opts) = nothing # (LPs)
-
-# Initial region. Equality constraints are activated first, followed by the constraints in AS until one is linearly
-# dependent on the previous ones, which is dropped together with the remaining ones (as in DAQP)
-function initial_region(AS::Vector{Int64},A,b,prob::DualCertProblem,opts)
-    is_equality(i) = prob.senses[i]&EQUALITY == EQUALITY
-    # (if both bounds are marked as equality constraints, only the first is activated)
-    eqs = [i for (i,j) in enumerate(prob.bounds_table) if is_equality(i) && !(j < i && is_equality(j))]
-    AS = filter(!is_equality,AS)
-    f = opts.c_factorization ? CFactorization(prob,opts.sing_tol) : nothing
-    isnothing(f) || sort!(AS,by=i->min(i,prob.bounds_table[i])) # (DAQP in C activates the constraints in order)
-
-    region = Region(Int64[],A,b,prob)
-    for i in [eqs;AS]
-        WS,L,D = if isnothing(f)
-            WSi = [region.AS;i]
-            r = Region(WSi,A,b,prob;opts.sing_tol)
-            WSi,r.L,r.D
-        else
-            c_add(f,region.AS,region.L,region.D,i)
-        end
-        if(D[end] < opts.sing_tol)
-            is_equality(i) && error("Equality constraint $i is linearly dependent on the other equality constraints")
-            break
-        end
-        region.AS,region.L,region.D = WS,L,D
-    end
-    region.IS[region.AS] .= false
-    region.Lam = [zeros(size(A,1),length(region.AS)); ones(1,length(region.AS))]
-    return region
-end
-initial_region(AS,A,b,prob::CertProblem,opts) = Region(AS,A,b,prob;opts.sing_tol)

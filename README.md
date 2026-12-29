@@ -60,12 +60,8 @@ mpQP = (H=H, f=f, f_theta=f_theta, A=A, bu=bu, bl=bl, W=W, senses=senses)
 ```
 In working sets, `i` is the upper bound and `i+length(bu)` the lower bound of constraint `i`. Equality constraints are always active, and do not need to be in `AS`.
 
-## Certifying the C implementation of DAQP
-The default settings correspond to the Julia implementation `daqp_jl` in DAQPBase. The C implementation has other tolerances, which can matter, for example, if some constraints are almost parallel. Use `daqp_c_settings` to certify it:
-```julia
-opts = daqp_c_settings(mpQP; verbose=0)
-(part,iter_max) = certify(mpQP,P_theta,AS;opts);
-```
+## Settings in DAQP
+The certification corresponds to the C implementation of DAQP, with its default settings. If other tolerances are used in DAQP, the corresponding tolerances in `CertSettings` should be changed (`eps_primal`, `eps_dual`, `eps_zero`, `sing_tol`, and `refactor_tol`).
 
 ## Settings for efficiency
 The following settings in `CertSettings` reduce the time spent on the feasibility problems (LPs) that are solved during the certification. They are all enabled by default and do not change the certified partition.
